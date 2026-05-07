@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { writeFile, mkdir } from 'fs/promises'
 import path from 'path'
+import { fetchBackend, BACKEND_PATHS } from '@/services/backend'
 
 export async function POST(req: NextRequest) {
   try {
@@ -9,6 +10,27 @@ export async function POST(req: NextRequest) {
 
     if (!prompt) {
       return NextResponse.json({ error: 'Prompt is required' }, { status: 400 })
+    }
+
+    // Try Python backend first
+    const backendResponse = await fetchBackend(BACKEND_PATHS.DEMO_IMAGE, {
+      method: 'POST',
+      body: JSON.stringify({ prompt }),
+    })
+
+    if (backendResponse && backendResponse.ok) {
+      try {
+        const data = await backendResponse.json()
+        // If backend returns a base64 image, save it and return the URL
+        if (data.image && data.image.startsWith('data:')) {
+          return NextResponse.json({ ...data, source: 'python-backend' })
+        }
+        if (data.image) {
+          return NextResponse.json({ ...data, source: 'python-backend' })
+        }
+      } catch {
+        // Fall through to fallback
+      }
     }
 
     // Try to use z-ai-web-dev-sdk for real image generation

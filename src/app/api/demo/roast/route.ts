@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { fetchBackend, BACKEND_PATHS } from '@/services/backend'
 
 const ROASTS_HINGLISH: string[] = [
   "Tera code itna messy hai ki garbage collector bhi rula deta hai! 🗑️",
@@ -30,6 +31,21 @@ export async function POST(req: NextRequest) {
     const body = await req.json()
     const { name, topic } = body
     const target = name || topic || 'this code'
+
+    // Try Python backend first
+    const backendResponse = await fetchBackend(BACKEND_PATHS.DEMO_ROAST, {
+      method: 'POST',
+      body: JSON.stringify({ name, topic }),
+    })
+
+    if (backendResponse && backendResponse.ok) {
+      try {
+        const data = await backendResponse.json()
+        return NextResponse.json({ ...data, source: 'python-backend' })
+      } catch {
+        // Fall through to fallback
+      }
+    }
 
     // Try to use z-ai-web-dev-sdk for real AI roast
     try {

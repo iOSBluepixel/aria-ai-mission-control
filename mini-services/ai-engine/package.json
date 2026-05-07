@@ -1,0 +1,10 @@
+{
+  "name": "ai-engine",
+  "version": "1.0.0",
+  "description": "AI Mission Control Engine - FastAPI + Ollama + CrewAI Backend",
+  "scripts": {
+    "dev": "python3 -m uvicorn app.main:app --host 0.0.0.0 --port 8080 --reload",
+    "start": "python3 -m uvicorn app.main:app --host 0.0.0.0 --port 8080"
+  },
+  "dependencies": {}
+}

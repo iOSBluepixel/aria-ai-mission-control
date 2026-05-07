@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { fetchBackend, BACKEND_PATHS } from '@/services/backend'
 
 const agentResponses: Record<string, string> = {
   architect: `System architecture analysis complete. Recommended: Microservices with event-driven communication. Key components: API Gateway, Service Mesh, Event Bus, and distributed cache layer.`,
@@ -15,6 +16,17 @@ export async function POST(req: NextRequest) {
   try {
     const body = await req.json()
     const { agentId, task } = body
+
+    // Try Python backend first
+    const backendResponse = await fetchBackend(BACKEND_PATHS.AGENTS_EXECUTE, {
+      method: 'POST',
+      body: JSON.stringify({ agentId, task }),
+    })
+
+    if (backendResponse && backendResponse.ok) {
+      const data = await backendResponse.json()
+      return NextResponse.json({ ...data, source: 'python-backend' })
+    }
 
     // Try to use z-ai-web-dev-sdk for real agent response
     try {
@@ -76,6 +88,19 @@ export async function POST(req: NextRequest) {
 }
 
 export async function GET() {
+  // Try Python backend first
+  const backendResponse = await fetchBackend(BACKEND_PATHS.AGENTS)
+
+  if (backendResponse && backendResponse.ok) {
+    try {
+      const data = await backendResponse.json()
+      return NextResponse.json({ ...data, source: 'python-backend' })
+    } catch {
+      // Fall through to fallback
+    }
+  }
+
+  // Fallback
   return NextResponse.json({ 
     agents: ['architect', 'security', 'qa', 'devops', 'researcher', 'product', 'uiux', 'summarizer'],
     status: 'ready',

@@ -12,8 +12,9 @@ import { KnowledgePanel } from '@/components/rag/KnowledgePanel'
 import { SolutionReveal } from '@/components/reveal/SolutionReveal'
 import { GlowingCard, PulseIndicator } from '@/components/shared/GlowingCard'
 import { motion, AnimatePresence } from 'framer-motion'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useCallback } from 'react'
 import { Cpu, Radio } from 'lucide-react'
+import { connectWebSocket } from '@/services/backend'
 
 function AgentScene() {
   return (
@@ -53,14 +54,40 @@ function SceneRouter({ scene }: { scene: SceneType }) {
 }
 
 export default function Home() {
-  const { currentScene, systemOnline, setSystemOnline, setElapsedTime, elapsedTime, updateAgent, addActivity, agents, updateMetrics, addMetricPoint } = useMissionStore()
+  const {
+    currentScene, systemOnline, setSystemOnline, setElapsedTime, elapsedTime,
+    updateAgent, addActivity, agents, updateMetrics, addMetricPoint,
+    setWsConnected, setBackendConnected, setBackendStatus,
+  } = useMissionStore()
   const initializedRef = useRef(false)
+  const wsRef = useRef<{ disconnect: () => void; socket: unknown } | null>(null)
+  const backendPollRef = useRef<ReturnType<typeof setInterval> | null>(null)
 
-  // Boot sequence animation
+  // Check backend health and fetch status
+  const checkBackend = useCallback(async () => {
+    try {
+      const res = await fetch('/api/monitor')
+      if (res.ok) {
+        const data = await res.json()
+        setBackendConnected(true)
+        setBackendStatus(data)
+        setSystemOnline(true)
+        return true
+      }
+    } catch {
+      // Backend unreachable
+    }
+    setBackendConnected(false)
+    return false
+  }, [setBackendConnected, setBackendStatus, setSystemOnline])
+
+  // Boot sequence animation + backend connection
   useEffect(() => {
     if (initializedRef.current) return
     initializedRef.current = true
+
     setSystemOnline(true)
+
     // Initial system boot activities
     const bootMessages = [
       { agent: 'SYSTEM', type: 'system' as const, message: 'Mission Control v1.0 initialized' },
@@ -78,7 +105,137 @@ export default function Home() {
         })
       }, (i + 1) * 800)
     })
-  }, [setSystemOnline, addActivity])
+
+    // Try to connect to the Python backend
+    checkBackend().then((connected) => {
+      if (connected) {
+        addActivity({
+          id: `backend-${Date.now()}`,
+          timestamp: Date.now(),
+          agent: 'SYSTEM',
+          type: 'system',
+          message: 'Python backend connected on port 8080',
+        })
+      } else {
+        addActivity({
+          id: `backend-fallback-${Date.now()}`,
+          timestamp: Date.now(),
+          agent: 'SYSTEM',
+          type: 'system',
+          message: 'Python backend unavailable — using simulated mode',
+        })
+      }
+    })
+
+    // Try to connect WebSocket to backend
+    connectWebSocket({
+      onConnect: () => {
+        setWsConnected(true)
+        addActivity({
+          id: `ws-connect-${Date.now()}`,
+          timestamp: Date.now(),
+          agent: 'SYSTEM',
+          type: 'system',
+          message: 'WebSocket connected to Python backend',
+        })
+      },
+      onDisconnect: () => {
+        setWsConnected(false)
+      },
+      onEvent: (event: string, data: unknown) => {
+        // Handle real-time events from the Python backend
+        if (event === 'agent_status') {
+          const agentData = data as { agentId: string; status: string; progress?: number; output?: string }
+          const agentId = agentData.agentId
+          if (agentId) {
+            const statusMap: Record<string, string> = {
+              idle: 'idle',
+              thinking: 'thinking',
+              working: 'working',
+              complete: 'complete',
+              error: 'error',
+            }
+            updateAgent(agentId, {
+              status: (statusMap[agentData.status] || 'idle') as 'idle' | 'thinking' | 'working' | 'complete' | 'error',
+              ...(agentData.progress !== undefined && { progress: agentData.progress }),
+              ...(agentData.output && { lastOutput: agentData.output }),
+            })
+          }
+        } else if (event === 'agent_output') {
+          const outputData = data as { agentId: string; message: string; tokensUsed?: number }
+          if (outputData.agentId && outputData.message) {
+            addActivity({
+              id: `ws-output-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+              timestamp: Date.now(),
+              agent: outputData.agentId,
+              type: 'thought',
+              message: outputData.message,
+            })
+            if (outputData.tokensUsed) {
+              const agent = useMissionStore.getState().agents.find(a => a.id === outputData.agentId)
+              if (agent) {
+                updateAgent(outputData.agentId, {
+                  tokensUsed: agent.tokensUsed + outputData.tokensUsed,
+                })
+              }
+            }
+          }
+        } else if (event === 'metrics_update') {
+          const metricsData = data as Record<string, unknown>
+          if (metricsData) {
+            const now = Date.now()
+            if (typeof metricsData.gpuUsage === 'number') {
+              addMetricPoint('gpuUsage', { time: now, value: metricsData.gpuUsage as number })
+            }
+            if (typeof metricsData.memoryUsage === 'number') {
+              addMetricPoint('memoryUsage', { time: now, value: metricsData.memoryUsage as number })
+            }
+            if (typeof metricsData.tokenSpeed === 'number') {
+              addMetricPoint('tokenSpeed', { time: now, value: metricsData.tokenSpeed as number })
+            }
+            updateMetrics({
+              ...(typeof metricsData.activeModels === 'number' && { activeModels: metricsData.activeModels }),
+              ...(typeof metricsData.totalTokens === 'number' && { totalTokens: metricsData.totalTokens }),
+              ...(typeof metricsData.inferenceQueue === 'number' && { inferenceQueue: metricsData.inferenceQueue }),
+              ...(typeof metricsData.cpuUsage === 'number' && { cpuUsage: metricsData.cpuUsage }),
+              ...(typeof metricsData.ramUsage === 'number' && { ramUsage: metricsData.ramUsage }),
+            })
+          }
+        } else if (event === 'activity') {
+          const activityData = data as { agent: string; type: string; message: string }
+          if (activityData.agent && activityData.message) {
+            addActivity({
+              id: `ws-activity-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+              timestamp: Date.now(),
+              agent: activityData.agent,
+              type: (['thought', 'action', 'communication', 'result', 'system'].includes(activityData.type)
+                ? activityData.type
+                : 'system') as 'thought' | 'action' | 'communication' | 'result' | 'system',
+              message: activityData.message,
+            })
+          }
+        } else if (event === 'system_status') {
+          setBackendStatus(data as Record<string, unknown>)
+        }
+      },
+    }).then((ws) => {
+      wsRef.current = ws
+    }).catch(() => {
+      // WebSocket connection failed — will operate in simulated mode
+    })
+
+    // Poll backend health periodically (every 30s)
+    backendPollRef.current = setInterval(() => {
+      checkBackend()
+    }, 30000)
+
+    return () => {
+      wsRef.current?.disconnect()
+      if (backendPollRef.current) {
+        clearInterval(backendPollRef.current)
+      }
+    }
+  }, [checkBackend, setSystemOnline, addActivity, setWsConnected, setBackendConnected, setBackendStatus, updateAgent, updateMetrics, addMetricPoint])
 
   // Timer
   useEffect(() => {
@@ -88,27 +245,72 @@ export default function Home() {
     return () => clearInterval(interval)
   }, [elapsedTime, setElapsedTime])
 
-  // Simulated metrics
+  // Fetch real metrics from backend periodically, with simulated fallback
   useEffect(() => {
-    const interval = setInterval(() => {
+    const { backendConnected } = useMissionStore.getState()
+
+    const interval = setInterval(async () => {
+      // Try to get real metrics from backend
+      if (backendConnected) {
+        try {
+          const res = await fetch('/api/monitor')
+          if (res.ok) {
+            const data = await res.json()
+            if (data.source === 'python-backend') {
+              // Use real metrics from backend
+              const now = Date.now()
+              if (data.hardware?.gpuUsage !== undefined) {
+                addMetricPoint('gpuUsage', { time: now, value: data.hardware.gpuUsage })
+              }
+              if (data.hardware?.ramUsage !== undefined) {
+                addMetricPoint('memoryUsage', { time: now, value: data.hardware.ramUsage })
+              }
+              if (data.services?.inference?.avgLatency) {
+                // Parse avgLatency like "1.2s" to a number
+                const speed = parseFloat(String(data.services.inference.avgLatency)) * 20
+                addMetricPoint('tokenSpeed', { time: now, value: speed })
+              }
+              updateMetrics({
+                activeModels: data.services?.inference?.queue !== undefined
+                  ? 1 + (data.services.inference.queue as number)
+                  : undefined,
+                totalTokens: useMissionStore.getState().agents.reduce((sum, a) => sum + a.tokensUsed, 0),
+                inferenceQueue: data.services?.inference?.queue ?? undefined,
+                cpuUsage: data.hardware?.cpuUsage ?? undefined,
+                ramUsage: data.hardware?.ramUsage ?? undefined,
+              })
+              return // Real data received, skip simulation
+            }
+          }
+        } catch {
+          // Fall through to simulated metrics
+        }
+      }
+
+      // Simulated metrics (fallback)
       const now = Date.now()
-      addMetricPoint('gpuUsage', { time: now, value: 15 + Math.random() * 35 + (agents.filter(a => a.status === 'working').length * 10) })
+      const currentAgents = useMissionStore.getState().agents
+      addMetricPoint('gpuUsage', { time: now, value: 15 + Math.random() * 35 + (currentAgents.filter(a => a.status === 'working').length * 10) })
       addMetricPoint('memoryUsage', { time: now, value: 45 + Math.random() * 15 })
-      addMetricPoint('tokenSpeed', { time: now, value: 10 + Math.random() * 30 + (agents.filter(a => a.status === 'working').length * 8) })
+      addMetricPoint('tokenSpeed', { time: now, value: 10 + Math.random() * 30 + (currentAgents.filter(a => a.status === 'working').length * 8) })
       updateMetrics({
-        activeModels: 1 + agents.filter(a => a.status === 'working' || a.status === 'thinking').length,
-        totalTokens: agents.reduce((sum, a) => sum + a.tokensUsed, 0),
-        inferenceQueue: agents.filter(a => a.status === 'thinking').length,
-        cpuUsage: 20 + Math.random() * 30 + (agents.filter(a => a.status === 'working').length * 8),
+        activeModels: 1 + currentAgents.filter(a => a.status === 'working' || a.status === 'thinking').length,
+        totalTokens: currentAgents.reduce((sum, a) => sum + a.tokensUsed, 0),
+        inferenceQueue: currentAgents.filter(a => a.status === 'thinking').length,
+        cpuUsage: 20 + Math.random() * 30 + (currentAgents.filter(a => a.status === 'working').length * 8),
         ramUsage: 45 + Math.random() * 15,
       })
     }, 2000)
     return () => clearInterval(interval)
-  }, [agents, addMetricPoint, updateMetrics])
+  }, [addMetricPoint, updateMetrics])
 
-  // Simulated agent activity when working
+  // Simulated agent activity when working (fallback when backend is not connected)
   useEffect(() => {
     const interval = setInterval(() => {
+      // Only run simulated agent activity if not connected to backend
+      const { backendConnected } = useMissionStore.getState()
+      if (backendConnected) return // Real events come via WebSocket
+
       agents.forEach(agent => {
         if (agent.status === 'working') {
           const thoughts = [

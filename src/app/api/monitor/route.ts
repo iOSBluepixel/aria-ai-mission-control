@@ -1,6 +1,20 @@
 import { NextResponse } from 'next/server'
+import { fetchBackend, BACKEND_PATHS } from '@/services/backend'
 
 export async function GET() {
+  // Try Python backend first
+  const backendResponse = await fetchBackend(BACKEND_PATHS.MONITOR_DASHBOARD)
+
+  if (backendResponse && backendResponse.ok) {
+    try {
+      const data = await backendResponse.json()
+      return NextResponse.json({ ...data, source: 'python-backend' })
+    } catch {
+      // Fall through to fallback
+    }
+  }
+
+  // Fallback
   return NextResponse.json({
     status: 'operational',
     services: {

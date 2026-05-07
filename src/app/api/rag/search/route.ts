@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { fetchBackend, BACKEND_PATHS } from '@/services/backend'
 
 interface RAGResult {
   chunk: string
@@ -46,6 +47,21 @@ export async function POST(req: NextRequest) {
 
     if (!query) {
       return NextResponse.json({ error: 'Query is required' }, { status: 400 })
+    }
+
+    // Try Python backend first
+    const backendResponse = await fetchBackend(BACKEND_PATHS.RAG_SEARCH, {
+      method: 'POST',
+      body: JSON.stringify({ query }),
+    })
+
+    if (backendResponse && backendResponse.ok) {
+      try {
+        const data = await backendResponse.json()
+        return NextResponse.json({ ...data, source: 'python-backend' })
+      } catch {
+        // Fall through to fallback
+      }
     }
 
     // Try to use z-ai-web-dev-sdk for enhanced RAG

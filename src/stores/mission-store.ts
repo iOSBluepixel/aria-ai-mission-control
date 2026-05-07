@@ -93,6 +93,10 @@ interface MissionState {
   // Connection
   wsConnected: boolean
   setWsConnected: (connected: boolean) => void
+  backendConnected: boolean
+  setBackendConnected: (connected: boolean) => void
+  backendStatus: Record<string, unknown> | null
+  setBackendStatus: (status: Record<string, unknown> | null) => void
 }
 
 const defaultAgents: Agent[] = [
@@ -280,4 +284,8 @@ export const useMissionStore = create<MissionState>((set) => ({
   // Connection
   wsConnected: false,
   setWsConnected: (connected) => set({ wsConnected: connected }),
+  backendConnected: false,
+  setBackendConnected: (connected) => set({ backendConnected: connected }),
+  backendStatus: null,
+  setBackendStatus: (status) => set({ backendStatus: status }),
 }))

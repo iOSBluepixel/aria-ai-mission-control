@@ -1,0 +1,12 @@
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+python-socketio==5.12.0
+python-engineio==4.11.0
+ollama==0.4.7
+crewai==1.14.4
+chromadb==1.1.1
+psutil==6.1.1
+pydantic==2.10.6
+pydantic-settings==2.7.1
+websockets==14.2
+httpx==0.28.1

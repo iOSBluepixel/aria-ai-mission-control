@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { fetchBackend, BACKEND_PATHS } from '@/services/backend'
 
 export async function POST(req: NextRequest) {
   try {
@@ -10,6 +11,21 @@ export async function POST(req: NextRequest) {
     }
 
     const temps = temperatures || [0.2, 1.0, 1.8]
+
+    // Try Python backend first
+    const backendResponse = await fetchBackend(BACKEND_PATHS.DEMO_TEMPERATURE, {
+      method: 'POST',
+      body: JSON.stringify({ prompt, temperatures: temps }),
+    })
+
+    if (backendResponse && backendResponse.ok) {
+      try {
+        const data = await backendResponse.json()
+        return NextResponse.json({ ...data, source: 'python-backend' })
+      } catch {
+        // Fall through to fallback
+      }
+    }
 
     // Try to use z-ai-web-dev-sdk for real AI responses
     try {
