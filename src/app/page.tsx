@@ -74,7 +74,7 @@ export default function Home() {
         setSystemOnline(true)
         return true
       }
-    } catch {
+    } catch (_err) {
       // Backend unreachable
     }
     setBackendConnected(false)
@@ -282,7 +282,7 @@ export default function Home() {
               return // Real data received, skip simulation
             }
           }
-        } catch {
+        } catch (_err) {
           // Fall through to simulated metrics
         }
       }
