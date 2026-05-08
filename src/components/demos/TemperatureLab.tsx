@@ -64,7 +64,7 @@ export function TemperatureLab() {
 
       setResults(responses)
       setDemoOutput('temperature', JSON.stringify(responses))
-    } catch {
+    } catch (_e) {
       setResults(
         tempPresets.map((preset) => ({
           temperature: preset.temp,
@@ -97,7 +97,7 @@ export function TemperatureLab() {
         output: data.output || data.error || 'Generation failed',
       }])
       setDemoOutput('temperature', JSON.stringify([{ temperature: customTemp[0], output: data.output }]))
-    } catch {
+    } catch (_e) {
       setResults([{
         temperature: customTemp[0],
         label: `CUSTOM T=${customTemp[0].toFixed(1)}`,

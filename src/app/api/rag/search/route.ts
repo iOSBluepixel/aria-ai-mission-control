@@ -59,7 +59,7 @@ export async function POST(req: NextRequest) {
       try {
         const data = await backendResponse.json()
         return NextResponse.json({ ...data, source: 'python-backend' })
-      } catch {
+      } catch (_e) {
         // Fall through to fallback
       }
     }
@@ -106,7 +106,7 @@ export async function POST(req: NextRequest) {
           aiSynthesis: aiResponse,
         })
       }
-    } catch {
+    } catch (_e) {
       // SDK not available, use fallback
     }
 
@@ -125,7 +125,7 @@ export async function POST(req: NextRequest) {
       totalChunks: 247,
       searchTime: `${(Math.random() * 50 + 20).toFixed(1)}ms`,
     })
-  } catch {
+  } catch (_e) {
     return NextResponse.json({ error: 'RAG search failed' }, { status: 500 })
   }
 }

@@ -364,7 +364,7 @@ export default function Home() {
   }, [agents, addActivity, updateAgent])
 
   return (
-    <div className="min-h-screen flex flex-col bg-background noise-overlay grid-pattern">
+    <div className="min-h-screen flex flex-col bg-background grid-pattern relative">
       {/* Header */}
       <header className="sticky top-0 z-50 border-b border-panel-border bg-background/80 backdrop-blur-xl">
         <div className="max-w-[1800px] mx-auto px-4 py-3">

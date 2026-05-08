@@ -52,7 +52,7 @@ export function KnowledgePanel() {
       } else {
         setRagResults([])
       }
-    } catch {
+    } catch (_e) {
       setRagResults([])
     } finally {
       setLoading(false)

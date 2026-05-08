@@ -54,7 +54,7 @@ export async function fetchBackend(
       signal: options?.signal ?? AbortSignal.timeout(10000), // 10s timeout
     })
     return response
-  } catch {
+  } catch (_e) {
     // Backend is unreachable — return null so callers can fall back
     return null
   }
@@ -78,7 +78,7 @@ export async function fetchSystemStatus(): Promise<Record<string, unknown> | nul
   if (!response || !response.ok) return null
   try {
     return await response.json()
-  } catch {
+  } catch (_e) {
     return null
   }
 }
@@ -147,7 +147,7 @@ export async function connectWebSocket(options?: {
       },
       socket,
     }
-  } catch {
+  } catch (_e) {
     // socket.io-client not available
     return { disconnect: () => {}, socket: null }
   }

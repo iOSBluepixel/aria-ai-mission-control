@@ -28,7 +28,7 @@ export async function POST(req: NextRequest) {
         if (data.image) {
           return NextResponse.json({ ...data, source: 'python-backend' })
         }
-      } catch {
+      } catch (_e) {
         // Fall through to fallback
       }
     }
@@ -60,7 +60,7 @@ export async function POST(req: NextRequest) {
           realGeneration: true,
         })
       }
-    } catch {
+    } catch (_e) {
       // SDK not available, use fallback SVG
     }
 
@@ -100,7 +100,7 @@ export async function POST(req: NextRequest) {
       model: 'Local Diffusion (Simulated)',
       realGeneration: false,
     })
-  } catch {
+  } catch (_e) {
     return NextResponse.json({ error: 'Image generation failed' }, { status: 500 })
   }
 }

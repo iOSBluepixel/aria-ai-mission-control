@@ -9,7 +9,7 @@ export async function GET() {
     try {
       const data = await backendResponse.json()
       return NextResponse.json({ ...data, source: 'python-backend' })
-    } catch {
+    } catch (_e) {
       // Fall through to fallback
     }
   }

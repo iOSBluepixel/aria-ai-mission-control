@@ -42,7 +42,7 @@ export async function POST(req: NextRequest) {
       try {
         const data = await backendResponse.json()
         return NextResponse.json({ ...data, source: 'python-backend' })
-      } catch {
+      } catch (_e) {
         // Fall through to fallback
       }
     }
@@ -72,12 +72,12 @@ export async function POST(req: NextRequest) {
           roast: `🔥 HINGLISH ROAST for "${target}" 🔥\n\n${roast}\n\n💀 Roast complete. Powered by Local AI.` 
         })
       }
-    } catch {
+    } catch (_e) {
       // SDK not available, use fallback
     }
 
     return NextResponse.json({ roast: generateFallbackRoast(name, topic) })
-  } catch {
+  } catch (_e) {
     return NextResponse.json({ error: 'Roast generation failed' }, { status: 500 })
   }
 }

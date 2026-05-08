@@ -54,7 +54,7 @@ export function ImageGenDemo() {
       } else {
         setDemoOutput('image', data.error || 'Image generation failed')
       }
-    } catch {
+    } catch (_e) {
       clearInterval(progressInterval)
       setProgress(0)
       setDemoOutput('image', 'Network error! Could not generate image.')

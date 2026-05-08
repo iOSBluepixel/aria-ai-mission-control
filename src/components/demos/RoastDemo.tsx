@@ -60,7 +60,7 @@ export function RoastDemo() {
 
       const data = await res.json()
       setDemoOutput('roast', data.output || data.error || 'Kuch toh gadbad hai daya...')
-    } catch {
+    } catch (_e) {
       setDemoOutput('roast', 'Network error! Server se connection toot gaya bhai 😤')
     } finally {
       setLoading(false)
