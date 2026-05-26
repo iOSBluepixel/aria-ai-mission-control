@@ -11,8 +11,8 @@ from typing import Dict, List
 @dataclass
 class OllamaConfig:
     """Ollama server configuration"""
-    base_url: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
-    timeout: int = 120  # seconds for inference requests
+    base_url: str = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
+    timeout: int = None  # None allows indefinite generation for large JSONs
     max_concurrent: int = 1  # Sequential execution (hardware constraint)
     health_check_interval: int = 30  # seconds
 
@@ -35,7 +35,7 @@ class MemoryConfig:
     max_model_ram_gb: float = 10.0  # Max for models
     safety_margin_gb: float = 2.0
     unload_idle_after_seconds: int = 300  # 5 minutes
-    preload_models: List[str] = field(default_factory=lambda: ["qwen2.5:7b"])
+    preload_models: List[str] = field(default_factory=lambda: [])
 
 
 # Model definitions for the 8 agents
@@ -68,12 +68,12 @@ MODEL_DEFINITIONS: Dict[str, ModelConfig] = {
         roles=["researcher", "summarizer"],
         description="Fast research, summarization, lightweight tasks",
     ),
-    "llava:7b": ModelConfig(
-        name="llava:7b",
-        ram_required_gb=5.0,
+    "moondream:latest": ModelConfig(
+        name="moondream:latest",
+        ram_required_gb=2.0,
         quantization="Q4_K_M",
         roles=["uiux"],
-        description="Multimodal - visual design analysis",
+        description="Lightweight Multimodal - visual design analysis",
     ),
     "llama3.2:3b": ModelConfig(
         name="llama3.2:3b",
@@ -84,6 +84,15 @@ MODEL_DEFINITIONS: Dict[str, ModelConfig] = {
     ),
 }
 
+# Set this to True to force ALL agents to use the fastest possible model locally (gemma2:2b) 
+# This is perfect for rapidly testing the execution pipeline locally.
+FAST_TEST_MODE = True
+
+# Read Cloud Provider API Keys from environment
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
+CEREBRAS_API_KEY = os.getenv("CEREBRAS_API_KEY", "").strip()
+SAMBANOVA_API_KEY = os.getenv("SAMBANOVA_API_KEY", "").strip()
+
 # Role to model mapping (primary + fallback)
 ROLE_MODEL_MAP: Dict[str, Dict[str, str]] = {
     "architect": {"primary": "qwen2.5:7b", "fallback": "llama3.2:3b"},
@@ -92,9 +101,15 @@ ROLE_MODEL_MAP: Dict[str, Dict[str, str]] = {
     "devops": {"primary": "qwen2.5:7b", "fallback": "llama3.2:3b"},
     "researcher": {"primary": "gemma2:2b", "fallback": "llama3.2:3b"},
     "product": {"primary": "qwen2.5:7b", "fallback": "llama3.2:3b"},
-    "uiux": {"primary": "llava:7b", "fallback": "qwen2.5:7b"},
+    "uiux": {"primary": "qwen2.5:7b", "fallback": "llama3.2:3b"},
     "summarizer": {"primary": "gemma2:2b", "fallback": "llama3.2:3b"},
 }
+
+# Keep ROLE_MODEL_MAP local-only so fallback to Ollama uses correct local names.
+# Groq model routing is computed dynamically inside the orchestrator client.
+if FAST_TEST_MODE:
+    for role in ROLE_MODEL_MAP:
+        ROLE_MODEL_MAP[role] = {"primary": "gemma2:2b", "fallback": "gemma2:2b"}
 
 # Agent definitions matching the frontend
 AGENT_DEFINITIONS = {
@@ -179,10 +194,11 @@ class RAGConfig:
     chroma_persist_dir: str = os.getenv("CHROMA_DIR", "./storage/chroma_db")
     collection_name: str = "mission_knowledge"
     embedding_model: str = "nomic-embed-text"  # Small embedding model
+    synthesis_model: str = "qwen2.5:7b"  # Default synthesis/chat model
     chunk_size: int = 512
     chunk_overlap: int = 50
     max_results: int = 5
-    similarity_threshold: float = 0.5
+    similarity_threshold: float = 0.3
 
 
 @dataclass

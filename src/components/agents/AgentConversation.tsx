@@ -89,7 +89,7 @@ export function AgentConversation() {
               >
                 {msg.agent}
               </span>
-              <span className="text-[10px] font-mono text-muted-foreground/60 tracking-wider">
+              <span suppressHydrationWarning className="text-[10px] font-mono text-muted-foreground/60 tracking-wider">
                 {formatTimestamp(msg.timestamp)}
               </span>
             </div>

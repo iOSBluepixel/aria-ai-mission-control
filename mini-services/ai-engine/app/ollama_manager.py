@@ -227,7 +227,7 @@ class OllamaManager:
             base_url=self._ollama_cfg.base_url,
             timeout=httpx.Timeout(
                 connect=10.0,
-                read=float(self._ollama_cfg.timeout),
+                read=float(self._ollama_cfg.timeout) if self._ollama_cfg.timeout is not None else None,
                 write=10.0,
                 pool=10.0,
             ),
@@ -706,44 +706,38 @@ class OllamaManager:
     # ---- inference: internal queue worker -----------------------------------
 
     async def _inference_worker(self) -> None:
-        """
-        Consumes the inference queue one item at a time and executes
-        the request against Ollama (or falls back to mock).
-        """
         while self._is_running:
             try:
                 req = await self._inference_queue.get()
-
-                await _emit_activity(
-                    {
-                        "type": "inference_started",
-                        "request_id": req.request_id,
-                        "model": req.model,
-                        "timestamp": time.time(),
-                    }
-                )
-
+                await _emit_activity({"type": "inference_started", "request_id": req.request_id, "model": req.model, "timestamp": time.time()})
+                
                 async with self._inference_semaphore:
+                    self._active_inference_task = asyncio.current_task()
                     try:
                         result = await self._execute_inference(req)
                         if not req.stream and req.future and not req.future.done():
                             req.future.set_result(result)
-                    except Exception as exc:
-                        logger.error(
-                            "Inference error for %s: %s", req.request_id, exc
-                        )
+                    except asyncio.CancelledError:
+                        logger.warning(f"Inference {req.request_id} was manually cancelled.")
                         if not req.stream and req.future and not req.future.done():
-                            req.future.set_result(
-                                await self._mock_response(req.model, req.prompt)
-                            )
+                            req.future.set_exception(Exception("Model execution cancelled by user."))
                         elif req.stream and req.stream_queue:
                             await req.stream_queue.put(None)
-
-            except asyncio.CancelledError:
-                return
-            except Exception:
+                    except Exception as exc:
+                        logger.error("Inference error for %s: %s", req.request_id, exc)
+                        if not req.stream and req.future and not req.future.done():
+                            req.future.set_exception(exc)
+                        elif req.stream and req.stream_queue:
+                            await req.stream_queue.put(None)
+                    finally:
+                        self._active_inference_task = None
+                        self._inference_queue.task_done()
+            except Exception as exc:
                 logger.debug("Inference worker error", exc_info=True)
 
+    def cancel_current_request(self) -> None:
+        if self._active_inference_task and not self._active_inference_task.done():
+            self._active_inference_task.cancel()
     async def _execute_inference(self, req: InferenceRequest) -> GenerationResult:
         """Run a single inference request, with model auto-load and fallback."""
 
@@ -837,7 +831,7 @@ class OllamaManager:
 
         except httpx.HTTPError as exc:
             logger.error("Ollama HTTP error: %s", exc)
-            return await self._mock_response(req.model, req.prompt)
+            raise
 
     async def _execute_streaming(
         self, req: InferenceRequest
@@ -859,17 +853,8 @@ class OllamaManager:
             ) as resp:
                 if resp.status_code != 200:
                     error_body = await resp.aread()
-                    logger.error(
-                        "Ollama stream returned %d: %s",
-                        resp.status_code,
-                        error_body[:200],
-                    )
-                    mock = await self._mock_response(req.model, req.prompt)
-                    await req.stream_queue.put(
-                        StreamChunk(text=mock.text, model=mock.model, done=True)
-                    )
-                    await req.stream_queue.put(None)
-                    return mock
+                    logger.error("Ollama stream returned %d: %s", resp.status_code, error_body[:200])
+                    raise Exception(f"Ollama HTTP {resp.status_code}: {error_body[:200]}")
 
                 async for line in resp.aiter_lines():
                     if not line.strip():
@@ -918,12 +903,7 @@ class OllamaManager:
 
         except httpx.HTTPError as exc:
             logger.error("Ollama stream HTTP error: %s", exc)
-            mock = await self._mock_response(req.model, req.prompt)
-            await req.stream_queue.put(
-                StreamChunk(text=mock.text, model=mock.model, done=True)
-            )
-            await req.stream_queue.put(None)
-            return mock
+            raise
         finally:
             # Sentinel to signal the consumer we're done
             await req.stream_queue.put(None)

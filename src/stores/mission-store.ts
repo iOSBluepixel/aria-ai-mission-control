@@ -2,7 +2,11 @@ import { create } from 'zustand'
 
 // Agent types
 export type AgentStatus = 'idle' | 'thinking' | 'working' | 'complete' | 'error'
-export type AgentRole = 'architect' | 'security' | 'qa' | 'devops' | 'researcher' | 'product' | 'uiux' | 'summarizer'
+export type AgentRole = 
+  | 'ceo_strategy' | 'cto_arch' | 'iot_design' | 'hardware_eng' | 'firmware' 
+  | 'ai_ml' | 'gpu_infra' | 'cloud_infra' | 'iot_data' | 'cybersecurity' 
+  | 'delivery_pmo' | 'customer_solution' | 'web_eng' | 'mobile_app' 
+  | 'compliance' | 'talent'
 
 export interface Agent {
   id: string
@@ -26,6 +30,7 @@ export interface ActivityItem {
   type: 'thought' | 'action' | 'communication' | 'result' | 'system'
   message: string
   color?: string
+  missionType?: 'problem_solver' | 'code_gen'
 }
 
 export interface MetricPoint {
@@ -44,7 +49,7 @@ export interface SystemMetrics {
   ramUsage: number
 }
 
-export type SceneType = 'mission-control' | 'agents' | 'monitoring' | 'rag' | 'demos' | 'reveal'
+export type SceneType = 'welcome' | 'problem-solver' | 'understand-ai' | 'models-demo' | 'code-generator' | 'rag'
 
 interface MissionState {
   // Scene management
@@ -95,129 +100,68 @@ interface MissionState {
   setWsConnected: (connected: boolean) => void
   backendConnected: boolean
   setBackendConnected: (connected: boolean) => void
-  backendStatus: Record<string, unknown> | null
-  setBackendStatus: (status: Record<string, unknown> | null) => void
+  backendStatus: Record<string, any> | null
+  setBackendStatus: (status: Record<string, any> | null) => void
+  
+  // Mission tracking
+  currentMission: any | null
+  setCurrentMission: (mission: any) => void
+
+  // Problem Solver tracking
+  problemSolverState: {
+    prompt: string
+    isOrchestrating: boolean
+    synthesis: string
+    activeView: 'swarm' | 'synthesis'
+    history: { role: 'user' | 'assistant'; content: string }[]
+  }
+  setProblemSolverState: (updates: Partial<MissionState['problemSolverState']>) => void
+
+  // Code Gen file tree
+  codeGenFiles: Record<string, string>
+  addCodeGenFile: (path: string, content: string) => void
+  clearCodeGenFiles: () => void
+  activeMissionId: string | null
+  setActiveMissionId: (id: string | null) => void
+
+  // Code Gen persistent build logs (survives scene switches)
+  codeGenLogs: ActivityItem[]
+  addCodeGenLog: (item: ActivityItem) => void
+  clearCodeGenLogs: () => void
+  codeGenLogSessionId: string | null
+  setCodeGenLogSessionId: (id: string | null) => void
 }
 
 const defaultAgents: Agent[] = [
-  {
-    id: 'architect-1',
-    name: 'ARIA',
-    role: 'architect',
-    status: 'idle',
-    model: 'Qwen2.5 7B',
-    task: 'System Architecture Design',
-    progress: 0,
-    lastOutput: 'Awaiting task assignment...',
-    color: 'cyan',
-    icon: '🏗️',
-    tokensUsed: 0,
-    startTime: null,
-  },
-  {
-    id: 'security-1',
-    name: 'SHIELD',
-    role: 'security',
-    status: 'idle',
-    model: 'Phi-3 Mini',
-    task: 'Security Audit & Compliance',
-    progress: 0,
-    lastOutput: 'Awaiting task assignment...',
-    color: 'rose',
-    icon: '🛡️',
-    tokensUsed: 0,
-    startTime: null,
-  },
-  {
-    id: 'qa-1',
-    name: 'VERIFY',
-    role: 'qa',
-    status: 'idle',
-    model: 'DeepSeek Coder 6.7B',
-    task: 'Quality Assurance & Testing',
-    progress: 0,
-    lastOutput: 'Awaiting task assignment...',
-    color: 'emerald',
-    icon: '✅',
-    tokensUsed: 0,
-    startTime: null,
-  },
-  {
-    id: 'devops-1',
-    name: 'DEPLOY',
-    role: 'devops',
-    status: 'idle',
-    model: 'Qwen2.5 7B',
-    task: 'Infrastructure & Deployment',
-    progress: 0,
-    lastOutput: 'Awaiting task assignment...',
-    color: 'amber',
-    icon: '🚀',
-    tokensUsed: 0,
-    startTime: null,
-  },
-  {
-    id: 'researcher-1',
-    name: 'SCOUT',
-    role: 'researcher',
-    model: 'Gemma 2B',
-    status: 'idle',
-    task: 'Research & Knowledge Retrieval',
-    progress: 0,
-    lastOutput: 'Awaiting task assignment...',
-    color: 'violet',
-    icon: '🔍',
-    tokensUsed: 0,
-    startTime: null,
-  },
-  {
-    id: 'product-1',
-    name: 'NEXUS',
-    role: 'product',
-    model: 'Qwen2.5 7B',
-    status: 'idle',
-    task: 'Product Strategy & Requirements',
-    progress: 0,
-    lastOutput: 'Awaiting task assignment...',
-    color: 'cyan',
-    icon: '📋',
-    tokensUsed: 0,
-    startTime: null,
-  },
-  {
-    id: 'uiux-1',
-    name: 'PIXEL',
-    role: 'uiux',
-    model: 'Llava 7B',
-    status: 'idle',
-    task: 'UI/UX Design & Experience',
-    progress: 0,
-    lastOutput: 'Awaiting task assignment...',
-    color: 'violet',
-    icon: '🎨',
-    tokensUsed: 0,
-    startTime: null,
-  },
-  {
-    id: 'summarizer-1',
-    name: 'DIGEST',
-    role: 'summarizer',
-    model: 'Gemma 2B',
-    status: 'idle',
-    task: 'Summarization & Reporting',
-    progress: 0,
-    lastOutput: 'Awaiting task assignment...',
-    color: 'emerald',
-    icon: '📝',
-    tokensUsed: 0,
-    startTime: null,
-  },
+  { id: 'ceo_strategy', name: 'CEO Strategy', role: 'ceo_strategy', status: 'idle', model: 'Gemma 2B', task: 'Business Strategy', progress: 0, lastOutput: 'Ready.', color: 'cyan', icon: '👔', tokensUsed: 0, startTime: null },
+  { id: 'cto_arch', name: 'CTO Architecture', role: 'cto_arch', status: 'idle', model: 'Gemma 2B', task: 'System Design', progress: 0, lastOutput: 'Ready.', color: 'violet', icon: '🏗️', tokensUsed: 0, startTime: null },
+  { id: 'iot_design', name: 'IoT Design', role: 'iot_design', status: 'idle', model: 'Gemma 2B', task: 'Solution Design', progress: 0, lastOutput: 'Ready.', color: 'emerald', icon: '📡', tokensUsed: 0, startTime: null },
+  { id: 'hardware_eng', name: 'Hardware Eng', role: 'hardware_eng', status: 'idle', model: 'Gemma 2B', task: 'Hardware Design', progress: 0, lastOutput: 'Ready.', color: 'amber', icon: '🔌', tokensUsed: 0, startTime: null },
+  { id: 'firmware', name: 'Firmware', role: 'firmware', status: 'idle', model: 'Gemma 2B', task: 'Embedded Systems', progress: 0, lastOutput: 'Ready.', color: 'rose', icon: '⚡', tokensUsed: 0, startTime: null },
+  { id: 'ai_ml', name: 'AI/ML Research', role: 'ai_ml', status: 'idle', model: 'Gemma 2B', task: 'AI Innovation', progress: 0, lastOutput: 'Ready.', color: 'violet', icon: '🧠', tokensUsed: 0, startTime: null },
+  { id: 'gpu_infra', name: 'GPU Infra', role: 'gpu_infra', status: 'idle', model: 'Gemma 2B', task: 'Compute Resources', progress: 0, lastOutput: 'Ready.', color: 'cyan', icon: '🖥️', tokensUsed: 0, startTime: null },
+  { id: 'cloud_infra', name: 'Cloud Infra', role: 'cloud_infra', status: 'idle', model: 'Gemma 2B', task: 'Cloud Architecture', progress: 0, lastOutput: 'Ready.', color: 'emerald', icon: '☁️', tokensUsed: 0, startTime: null },
+  { id: 'iot_data', name: 'IoT Data', role: 'iot_data', status: 'idle', model: 'Gemma 2B', task: 'Data Platform', progress: 0, lastOutput: 'Ready.', color: 'amber', icon: '📊', tokensUsed: 0, startTime: null },
+  { id: 'cybersecurity', name: 'Cybersecurity', role: 'cybersecurity', status: 'idle', model: 'Gemma 2B', task: 'Security & Audit', progress: 0, lastOutput: 'Ready.', color: 'rose', icon: '🛡️', tokensUsed: 0, startTime: null },
+  { id: 'delivery_pmo', name: 'Delivery & PMO', role: 'delivery_pmo', status: 'idle', model: 'Gemma 2B', task: 'Project Management', progress: 0, lastOutput: 'Ready.', color: 'violet', icon: '📋', tokensUsed: 0, startTime: null },
+  { id: 'customer_solution', name: 'Solutions', role: 'customer_solution', status: 'idle', model: 'Gemma 2B', task: 'Customer Success', progress: 0, lastOutput: 'Ready.', color: 'cyan', icon: '🤝', tokensUsed: 0, startTime: null },
+  { id: 'web_eng', name: 'Web Eng', role: 'web_eng', status: 'idle', model: 'Gemma 2B', task: 'Web Platforms', progress: 0, lastOutput: 'Ready.', color: 'emerald', icon: '🌐', tokensUsed: 0, startTime: null },
+  { id: 'mobile_app', name: 'Mobile App', role: 'mobile_app', status: 'idle', model: 'Gemma 2B', task: 'Mobile Products', progress: 0, lastOutput: 'Ready.', color: 'amber', icon: '📱', tokensUsed: 0, startTime: null },
+  { id: 'compliance', name: 'Compliance', role: 'compliance', status: 'idle', model: 'Gemma 2B', task: 'Global Regulations', progress: 0, lastOutput: 'Ready.', color: 'rose', icon: '⚖️', tokensUsed: 0, startTime: null },
+  { id: 'talent', name: 'Talent', role: 'talent', status: 'idle', model: 'Gemma 2B', task: 'Hiring & Culture', progress: 0, lastOutput: 'Ready.', color: 'violet', icon: '👥', tokensUsed: 0, startTime: null },
 ]
 
 export const useMissionStore = create<MissionState>((set) => ({
   // Scene
-  currentScene: 'mission-control',
-  setCurrentScene: (scene) => set({ currentScene: scene }),
+  currentScene: 'welcome',
+  setCurrentScene: async (scene) => {
+    set({ currentScene: scene })
+    try {
+      await fetch(`/api/system/switch-scene?scene=${scene}`, { method: 'POST' })
+    } catch (err) {
+      console.warn('Failed to notify backend of scene switch:', err)
+    }
+  },
   
   // System
   systemOnline: true,
@@ -239,7 +183,7 @@ export const useMissionStore = create<MissionState>((set) => ({
   activities: [],
   addActivity: (activity) =>
     set((state) => ({
-      activities: [activity, ...state.activities].slice(0, 100),
+      activities: [activity, ...state.activities].slice(0, 500),
     })),
   clearActivities: () => set({ activities: [] }),
   
@@ -288,4 +232,46 @@ export const useMissionStore = create<MissionState>((set) => ({
   setBackendConnected: (connected) => set({ backendConnected: connected }),
   backendStatus: null,
   setBackendStatus: (status) => set({ backendStatus: status }),
+  
+  // Mission
+  currentMission: null,
+  setCurrentMission: (mission) =>
+    set((state) => {
+      const current = state.currentMission
+      const shouldMerge =
+        current?.mission_id &&
+        mission?.mission_id &&
+        current.mission_id === mission.mission_id
+
+      return { currentMission: shouldMerge ? { ...current, ...mission } : mission }
+    }),
+
+  // Problem Solver
+  problemSolverState: {
+    prompt: '',
+    isOrchestrating: false,
+    synthesis: '',
+    activeView: 'swarm',
+    history: [],
+  },
+  setProblemSolverState: (updates) =>
+    set((state) => ({
+      problemSolverState: { ...state.problemSolverState, ...updates },
+    })),
+
+  // Code Gen files
+  codeGenFiles: {},
+  addCodeGenFile: (path, content) =>
+    set((state) => ({ codeGenFiles: { ...state.codeGenFiles, [path]: content } })),
+  clearCodeGenFiles: () => set({ codeGenFiles: {} }),
+  activeMissionId: null,
+  setActiveMissionId: (id) => set({ activeMissionId: id }),
+
+  // Code Gen persistent build logs
+  codeGenLogs: [],
+  addCodeGenLog: (item) =>
+    set((state) => ({ codeGenLogs: [...state.codeGenLogs, item] })),
+  clearCodeGenLogs: () => set({ codeGenLogs: [] }),
+  codeGenLogSessionId: null,
+  setCodeGenLogSessionId: (id) => set({ codeGenLogSessionId: id }),
 }))

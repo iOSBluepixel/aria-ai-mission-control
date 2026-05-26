@@ -94,7 +94,7 @@ export function ActivityFeed() {
                       {activity.message}
                     </p>
                   </div>
-                  <span className="text-[9px] font-mono text-muted-foreground shrink-0">
+                  <span suppressHydrationWarning className="text-[9px] font-mono text-muted-foreground shrink-0">
                     {formatTime(activity.timestamp)}
                   </span>
                 </motion.div>

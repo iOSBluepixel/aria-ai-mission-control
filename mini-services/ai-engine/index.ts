@@ -1,19 +1,20 @@
 import { spawn } from 'child_process'
-import { readdirSync } from 'fs'
-import { join } from 'path'
+import { fileURLToPath } from 'url'
+import { dirname, join } from 'path'
 
 const PORT = 8080
-const APP_DIR = join(import.meta.dir, 'app')
+const CURRENT_DIR = dirname(fileURLToPath(import.meta.url))
+const APP_DIR = join(CURRENT_DIR, 'app')
 
 console.log(`[AI Engine] Starting FastAPI server on port ${PORT}...`)
 console.log(`[AI Engine] App directory: ${APP_DIR}`)
 
 // Start the Python FastAPI server
 const python = spawn('python3', ['-m', 'uvicorn', 'app.main:app', '--host', '0.0.0.0', '--port', String(PORT), '--reload'], {
-  cwd: join(import.meta.dir),
+  cwd: CURRENT_DIR,
   env: {
     ...process.env,
-    PYTHONPATH: join(import.meta.dir),
+    PYTHONPATH: CURRENT_DIR,
     AI_ENGINE_PORT: String(PORT),
   },
   stdio: ['pipe', 'pipe', 'pipe'],

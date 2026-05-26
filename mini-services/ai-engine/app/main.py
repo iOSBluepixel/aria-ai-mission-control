@@ -27,7 +27,7 @@ import uuid
 from contextlib import asynccontextmanager
 from typing import Any, AsyncGenerator, Dict, List, Optional, Set
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -39,6 +39,8 @@ from app.rag.engine import RAGEngine
 from app.memory.manager import AgentMemoryManager
 from app.monitoring.system_monitor import SystemMonitor
 from app.orchestration.engine import OrchestrationEngine
+from app.services.prewarmer import get_prewarmer
+from app.demo_utils import generate_music, generate_voice, generate_image
 
 logger = logging.getLogger("ai-engine.main")
 
@@ -58,6 +60,9 @@ ws_clients: Set[WebSocket] = set()
 
 # Background tasks
 _metrics_broadcast_task: Optional[asyncio.Task] = None
+
+# Code gen mission file store (in-memory)
+_code_gen_missions: Dict[str, Dict[str, Any]] = {}
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -100,6 +105,8 @@ async def _activity_callback(event: Dict[str, Any]) -> None:
         "system": "system:notification",
     }
     ws_type = type_map.get(event_type, "system:notification")
+    if "mission_type" not in event:
+        event["mission_type"] = "problem_solver"
     await broadcast_event(ws_type, event)
 
 
@@ -155,15 +162,9 @@ async def lifespan(app: FastAPI):
 
     # 3. RAGEngine — initialize with pre-loaded knowledge
     try:
-        import sys
-        old_limit = sys.getrecursionlimit()
-        sys.setrecursionlimit(5000)
-        try:
-            rag_engine = RAGEngine()
-            rag_engine.initialize()
-            logger.info("RAGEngine initialized — backend=%s", rag_engine.get_collection_stats().get("backend", "unknown"))
-        finally:
-            sys.setrecursionlimit(old_limit)
+        rag_engine = RAGEngine()
+        rag_engine.initialize()
+        logger.info("RAGEngine initialized")
     except Exception as exc:
         logger.warning("RAGEngine startup failed: %s", exc)
         rag_engine = None
@@ -334,8 +335,24 @@ class RAGSearchRequest(BaseModel):
     max_results: Optional[int] = None
 
 
+class RAGConfigRequest(BaseModel):
+    embedding_model: Optional[str] = None
+    synthesis_model: Optional[str] = None
+
+
+class RAGChatRequest(BaseModel):
+    query: str
+    history: Optional[List[Dict[str, str]]] = None
+    max_results: Optional[int] = None
+
+
 class RAGIngestRequest(BaseModel):
     documents: List[Dict[str, Any]]
+
+
+class VisionDescribeRequest(BaseModel):
+    image_base64: str
+    prompt: Optional[str] = None
 
 
 class LoadModelRequest(BaseModel):
@@ -362,6 +379,17 @@ class DemoTemperatureRequest(BaseModel):
 
 class DemoImageRequest(BaseModel):
     prompt: str
+
+class DemoCompareRequest(BaseModel):
+    prompt: str
+    config1: Dict[str, Any]
+    config2: Dict[str, Any]
+
+class DemoMusicRequest(BaseModel):
+    prompt: str
+
+class DemoVoiceRequest(BaseModel):
+    text: str
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -505,6 +533,34 @@ async def websocket_endpoint(websocket: WebSocket):
                     continue
                 asyncio.create_task(
                     _ws_start_reveal(websocket, problem)
+                )
+
+            # ── Start problem solver ────────────────────────────────────
+            elif msg_type == "start_problem_solver":
+                problem = msg.get("problem", "")
+                if not problem:
+                    await websocket.send_text(json.dumps({
+                        "type": "error",
+                        "data": {"message": "Missing 'problem'"},
+                        "timestamp": time.time(),
+                    }))
+                    continue
+                asyncio.create_task(
+                    _ws_start_problem_solver(websocket, problem)
+                )
+
+            # ── Start code gen ──────────────────────────────────────────
+            elif msg_type == "start_code_gen":
+                prompt = msg.get("prompt", "")
+                if not prompt:
+                    await websocket.send_text(json.dumps({
+                        "type": "error",
+                        "data": {"message": "Missing 'prompt'"},
+                        "timestamp": time.time(),
+                    }))
+                    continue
+                asyncio.create_task(
+                    _ws_start_code_gen(websocket, prompt)
                 )
 
             # ── Advance reveal ──────────────────────────────────────────
@@ -675,6 +731,361 @@ async def _ws_start_reveal(ws: WebSocket, problem: str) -> None:
             "status": "error",
             "error": str(exc),
         })
+
+
+async def _ws_start_problem_solver(ws: WebSocket, problem: str) -> None:
+    """Start a problem solver mission via WebSocket."""
+    if not orchestration_engine:
+        return
+    try:
+        mission_id = f"prob-{uuid.uuid4().hex[:8]}"
+        from app.orchestration.engine import Mission, MissionType, MissionPhase, MissionPlanner
+        mission = Mission(mission_id=mission_id, description=problem, mission_type=MissionType.PROBLEM_SOLVER)
+        orchestration_engine._missions[mission_id] = mission
+        MissionPlanner.plan(mission)
+        asyncio.create_task(orchestration_engine._run_mission(mission))
+    except Exception as exc:
+        logger.error("WS start_problem_solver failed: %s", exc)
+
+
+async def _ws_start_code_gen(ws: WebSocket, prompt: str) -> None:
+    """Start a code gen mission via the intelligent CodeGenOrchestrator."""
+    import os
+    import json
+    checkpoint_dir = os.path.join(os.path.dirname(__file__), "..", "checkpoints")
+    existing_id = None
+    existing_files = {}
+    existing_plan = {}
+    if os.path.exists(checkpoint_dir):
+        for f in os.listdir(checkpoint_dir):
+            if f.endswith(".json"):
+                try:
+                    with open(os.path.join(checkpoint_dir, f), "r", encoding="utf-8") as cp:
+                        cp_data = json.load(cp)
+                        if cp_data.get("user_prompt", "").strip() == prompt.strip():
+                            existing_id = f[:-5] # remove .json
+                            for file_info in cp_data.get("files", []):
+                                existing_files[file_info["path"]] = file_info["content"]
+                            existing_plan = cp_data.get("plan", {})
+                            logger.info("Found existing checkpoint for prompt, resuming mission ID: %s", existing_id)
+                            break
+                except Exception as e:
+                    logger.error("Failed to load checkpoint file %s: %s", f, e)
+    
+    if existing_id:
+        mission_id = existing_id
+    else:
+        mission_id = f"code-{uuid.uuid4().hex[:8]}"
+
+    mission_files: dict = dict(existing_files)
+    mission_events: List[Dict[str, Any]] = []
+    plan = None
+
+    _code_gen_missions[mission_id] = {
+        "mission_id": mission_id,
+        "prompt": prompt,
+        "plan": existing_plan,
+        "files": mission_files,
+        "events": mission_events,
+        "status": "started",
+        "started_at": time.time(),
+    }
+
+    await broadcast_event("mission:update", {
+        "mission_id": mission_id,
+        "mission_type": "code_gen",
+        "status": "started",
+        "description": prompt[:200],
+        "tasks": {},
+    })
+
+    try:
+        from app.agents.code_gen_orchestrator import CodeGenOrchestrator, register_code_gen_callback, clear_code_gen_callbacks
+
+        async def activity_bridge(event: dict) -> None:
+            mission_events.append(event)
+            event["mission_type"] = "code_gen"
+            await broadcast_event("agent:thought", event)
+
+        clear_code_gen_callbacks()   # ← prevent accumulation across runs
+        register_code_gen_callback(activity_bridge)
+
+        async def on_file_generated(path: str, content: str, agent: str, module: str) -> None:
+            mission_files[path] = content
+            _code_gen_missions[mission_id]["files"] = dict(mission_files)
+            await broadcast_event("mission:file_update", {
+                "mission_id": mission_id,
+                "path": path,
+                "content": content,
+                "agent": agent,
+                "module": module,
+                "total_files": len(mission_files),
+                "mission_type": "code_gen",
+            })
+
+        async def on_progress(completed: int, total: int, stage: str) -> None:
+            step = min(3, int((completed / max(total, 1)) * 4))
+            tasks = {}
+            for i in range(4):
+                tasks[f"task{i}"] = {"status": "completed" if i < step else ("in_progress" if i == step else "waiting")}
+            await broadcast_event("mission:update", {
+                "mission_id": mission_id,
+                "mission_type": "code_gen",
+                "status": "running",
+                "current_stage": stage,
+                "tasks": tasks,
+            })
+
+        orchestrator = CodeGenOrchestrator(
+            mission_id=mission_id,
+            user_prompt=prompt,
+            file_callback=on_file_generated,
+            progress_callback=on_progress,
+        )
+
+        plan = await orchestrator.analyze_project()
+        if plan:
+            _code_gen_missions[mission_id]["plan"] = plan.raw_json
+            _code_gen_missions[mission_id]["status"] = "running"
+            await broadcast_event("mission:update", {
+                "mission_id": mission_id,
+                "mission_type": "code_gen",
+                "status": "running",
+                "plan": {
+                    "project_name": plan.project_name,
+                    "project_type": plan.project_type,
+                    "tech_stack": plan.tech_stack,
+                    "module_count": len(plan.modules),
+                    "table_count": len(plan.database_tables),
+                    "user_roles": [r.get("role") for r in plan.user_roles],
+                },
+                "tasks": {"task0": {"status": "in_progress"}, "task1": {"status": "waiting"}, "task2": {"status": "waiting"}, "task3": {"status": "waiting"}},
+            })
+
+        generated = await orchestrator.generate_code()
+
+        # ── Phase 5: Write to disk, validate, and launch ─────────────────────
+        from app.agents.code_deployer import deploy_generated_project
+
+        # Re-use the same activity_bridge so deploy logs appear in BUILD LOGS
+        async def deploy_emit(label: str, msg: str, color: str, kind: str) -> None:
+            event = {
+                "agent": label,
+                "message": msg,
+                "color": color,
+                "type": kind,
+                "timestamp": time.time(),
+                "mission_type": "code_gen",
+            }
+            mission_events.append(event)
+            await broadcast_event("agent:thought", event)
+
+        files_map = {gf.path: gf.content for gf in generated}
+        
+        max_deploy_retries = 2
+        deploy_result = None
+        
+        for attempt in range(max_deploy_retries + 1):
+            deploy_result = await deploy_generated_project(
+                mission_id=mission_id,
+                files=files_map,
+                emit=deploy_emit,
+                base_storage="storage/generated",
+            )
+            
+            validation_errors = deploy_result.get("validation_errors", [])
+            run_errors = deploy_result.get("run_errors", [])
+            
+            if (validation_errors or run_errors) and attempt < max_deploy_retries:
+                corrected_files = await orchestrator.auto_correct_errors(validation_errors, run_errors)
+                if not corrected_files:
+                    break
+                for cf in corrected_files:
+                    files_map[cf.path] = cf.content
+            else:
+                break
+
+        # Determine best preview URL (frontend takes priority for visual interactivity, then backend)
+        preview_url = deploy_result.get("frontend_url") or deploy_result.get("backend_url")
+
+        _code_gen_missions[mission_id] = {
+            "mission_id": mission_id,
+            "prompt": prompt,
+            "plan": plan.raw_json if plan else {},
+            "files": files_map,
+            "events": mission_events,
+            "status": "complete",
+            "started_at": _code_gen_missions.get(mission_id, {}).get("started_at"),
+            "completed_at": time.time(),
+            "output_dir": deploy_result.get("output_dir"),
+            "preview_url": preview_url,
+            "backend_url": deploy_result.get("backend_url"),
+            "frontend_url": deploy_result.get("frontend_url"),
+            "validation": {
+                "py_ok": deploy_result.get("py_ok", 0),
+                "py_errors": deploy_result.get("py_errors", 0),
+            },
+            "deploy": deploy_result,
+        }
+
+        await broadcast_event("mission:update", {
+            "mission_id": mission_id,
+            "mission_type": "code_gen",
+            "status": "complete",
+            "total_files": len(generated),
+            "output_dir": deploy_result.get("output_dir"),
+            "preview_url": preview_url,
+            "backend_url": deploy_result.get("backend_url"),
+            "frontend_url": deploy_result.get("frontend_url"),
+            "validation": {
+                "py_ok": deploy_result.get("py_ok", 0),
+                "py_errors": deploy_result.get("py_errors", 0),
+            },
+            "tasks": {f"task{i}": {"status": "completed"} for i in range(4)},
+        })
+
+    except Exception as exc:
+        logger.error("WS start_code_gen failed: %s", exc, exc_info=True)
+        mission = _code_gen_missions.setdefault(mission_id, {
+            "mission_id": mission_id,
+            "prompt": prompt,
+            "plan": plan.raw_json if plan else {},
+            "files": {},
+            "events": mission_events,
+            "started_at": time.time(),
+        })
+        mission.update({
+            "status": "error",
+            "error": str(exc),
+            "files": dict(mission_files),
+            "events": mission_events,
+            "failed_at": time.time(),
+        })
+        await broadcast_event("mission:update", {
+            "mission_id": mission_id,
+            "mission_type": "code_gen",
+            "status": "error",
+            "error": str(exc),
+            "total_files": len(mission_files),
+            "tasks": {},
+        })
+
+
+
+@app.post("/system/switch-scene")
+async def switch_scene(scene: str):
+    """
+    Trigger RAM cleanup and prewarming for a specific dashboard.
+    """
+    prewarmer = await get_prewarmer()
+    await prewarmer.switch_scene(scene)
+    return {"status": "success", "scene": scene}
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# REST API — Code Gen File Browser
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+@app.get("/code-gen/{mission_id}/files")
+async def list_code_gen_files(mission_id: str):
+    """List all generated files for a code gen mission."""
+    mission = _code_gen_missions.get(mission_id)
+    if not mission:
+        raise HTTPException(status_code=404, detail="Mission not found")
+    return {
+        "mission_id": mission_id,
+        "status": mission.get("status", "unknown"),
+        "error": mission.get("error"),
+        "plan": mission.get("plan", {}),
+        "files": list(mission.get("files", {}).keys()),
+        "events": mission.get("events", []),
+        "total_files": len(mission.get("files", {})),
+    }
+
+
+@app.get("/code-gen/{mission_id}/file")
+async def get_code_gen_file(mission_id: str, path: str):
+    """Get the content of a specific generated file."""
+    mission = _code_gen_missions.get(mission_id)
+    if not mission:
+        raise HTTPException(status_code=404, detail="Mission not found")
+    files = mission.get("files", {})
+    if path not in files:
+        raise HTTPException(status_code=404, detail=f"File not found: {path}")
+    return {"path": path, "content": files[path]}
+
+
+@app.get("/code-gen/missions")
+async def list_code_gen_missions():
+    """List all completed code gen missions."""
+    return [
+        {
+            "mission_id": mid,
+            "prompt": m.get("prompt", "")[:100],
+            "status": m.get("status", "unknown"),
+            "error": m.get("error"),
+            "total_files": len(m.get("files", {})),
+            "completed_at": m.get("completed_at"),
+            "failed_at": m.get("failed_at"),
+        }
+        for mid, m in _code_gen_missions.items()
+    ]
+
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# REST API — Problem Solver (16-agent smart orchestration, SSE streaming)
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+class ProblemSolveRequest(BaseModel):
+    problem: str
+    history: Optional[List[Dict[str, str]]] = None
+
+
+@app.post("/problem-solver/solve")
+async def problem_solver_solve(req: ProblemSolveRequest):
+    """
+    Stream the 16-agent problem solving pipeline as SSE.
+    Events streamed: orchestrator:plan, orchestrator:assign, orchestrator:dispatch,
+                     agent:thinking, agent:working, agent:result, agent:error,
+                     orchestrator:synthesizing, orchestrator:synthesis, solve:complete
+    """
+    from app.agents.orchestrator import get_smart_orchestrator
+
+    orchestrator = get_smart_orchestrator()
+
+    async def event_stream() -> AsyncGenerator[str, None]:
+        try:
+            async for event in orchestrator.solve(req.problem, history=req.history):
+                yield f"data: {json.dumps(event)}\n\n"
+        except Exception as exc:
+            error_evt = {
+                "type": "solve:error",
+                "agent": "SYSTEM",
+                "message": str(exc),
+                "timestamp": int(time.time() * 1000),
+            }
+            yield f"data: {json.dumps(error_evt)}\n\n"
+        finally:
+            yield 'data: {"type": "solve:done"}\n\n'
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.get("/problem-solver/agents")
+async def list_problem_solver_agents():
+    """List all 16 agent definitions for the frontend."""
+    from app.agents.definitions import AGENTS
+    return {
+        role: {"name": d["name"], "icon": d["icon"], "color": d["color"], "goal": d["goal"]}
+        for role, d in AGENTS.items()
+    }
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -965,12 +1376,72 @@ async def cancel_swarm():
 # ═══════════════════════════════════════════════════════════════════════════
 
 
+@app.get("/rag/config")
+async def rag_get_config():
+    """Get active dynamic RAG configurations and all available Ollama models."""
+    if not rag_engine:
+        raise HTTPException(status_code=503, detail="RAG engine not available")
+    
+    available_models = []
+    if ollama_manager:
+        try:
+            available_models = await ollama_manager.list_available_models()
+        except Exception:
+            available_models = list(MODEL_DEFINITIONS.keys())
+    else:
+        available_models = list(MODEL_DEFINITIONS.keys())
+        
+    return {
+        "embedding_model": rag_engine.cfg.embedding_model,
+        "synthesis_model": rag_engine.synthesis_model,
+        "available_models": available_models,
+    }
+
+
+@app.post("/rag/config")
+async def rag_update_config(req: RAGConfigRequest):
+    """Update active RAG configurations (embedding or synthesis models) at runtime."""
+    if not rag_engine:
+        raise HTTPException(status_code=503, detail="RAG engine not available")
+    
+    rag_engine.update_config(
+        embedding_model=req.embedding_model,
+        synthesis_model=req.synthesis_model
+    )
+    return {
+        "success": True,
+        "embedding_model": rag_engine.cfg.embedding_model,
+        "synthesis_model": rag_engine.synthesis_model
+    }
+
+
+@app.post("/rag/chat")
+async def rag_chat(req: RAGChatRequest):
+    """Conversational chat over the database, maintaining session history context."""
+    if not rag_engine:
+        raise HTTPException(status_code=503, detail="RAG engine not available")
+    
+    return rag_engine.search_with_synthesis(
+        query=req.query,
+        max_results=req.max_results,
+        history=req.history
+    )
+
+
 @app.post("/rag/search")
 async def rag_search(req: RAGSearchRequest):
     """Search the knowledge base."""
     if not rag_engine:
         raise HTTPException(status_code=503, detail="RAG engine not available")
     return rag_engine.search(req.query, max_results=req.max_results)
+
+
+@app.post("/rag/search-synthesize")
+async def rag_search_synthesize(req: RAGSearchRequest):
+    """Search the knowledge base and synthesize an answer."""
+    if not rag_engine:
+        raise HTTPException(status_code=503, detail="RAG engine not available")
+    return rag_engine.search_with_synthesis(req.query, max_results=req.max_results)
 
 
 @app.post("/rag/ingest")
@@ -981,12 +1452,145 @@ async def rag_ingest(req: RAGIngestRequest):
     return rag_engine.ingest_documents(req.documents)
 
 
+@app.post("/rag/upload-file")
+async def rag_upload_file(file: UploadFile = File(...)):
+    """Upload and ingest a file (PDF, TXT, MD, Image) using local models and pdfplumber."""
+    if not rag_engine:
+        raise HTTPException(status_code=503, detail="RAG engine not available")
+        
+    filename = file.filename or "unknown"
+    content = await file.read()
+    text = ""
+    is_image = False
+    
+    # 1. Image detection
+    if file.content_type.startswith("image/") or filename.lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".gif")):
+        is_image = True
+        import base64
+        base64_data = base64.b64encode(content).decode("utf-8")
+        
+        prompt = (
+            "Describe this image in extreme detail. "
+            "If it is a diagram, chart, flow diagram, or technical graphic, explain all components, nodes, labels, data points, flows, and structural relationships. "
+            "If it has visible text, transcribe it verbatim."
+        )
+        
+        try:
+            result = await ollama_manager.generate(
+                model="moondream:latest",
+                prompt=prompt,
+                images=[base64_data]
+            )
+            text = f"[Ingested Image: {filename}]\n[MIME Type: {file.content_type}]\n[Provider: local-moondream]\n\n[Visual Description]:\n{result.text}"
+        except Exception as e:
+            logger.error("Moondream image analysis failed: %s", e)
+            text = f"[Ingested Image: {filename}]\nAn image of type {file.content_type} was uploaded, but the local moondream model failed to transcribe it: {str(e)}"
+            
+    # 2. PDF detection
+    elif filename.lower().endswith(".pdf"):
+        try:
+            import pdfplumber
+            import io
+            
+            with pdfplumber.open(io.BytesIO(content)) as pdf:
+                pages_text = []
+                for page in pdf.pages:
+                    page_text = page.extract_text()
+                    if page_text:
+                        pages_text.append(page_text)
+                text = "\n".join(pages_text)
+                
+            if not text.strip():
+                text = f"[Document: {filename}]\nThis document appears to contain scanned images or is empty. We recommend uploading text or image files."
+        except Exception as e:
+            logger.error("pdfplumber parsing failed: %s", e)
+            # Fallback to basic text decoder if pdfplumber fails
+            try:
+                raw_string = content.decode("utf-8", errors="ignore")
+                import re
+                matches = re.findall(r"[ -~]{4,}", raw_string)
+                text = " ".join(matches) if matches else raw_string
+            except Exception:
+                text = f"[Document: {filename}]\nFailed to parse PDF content: {str(e)}"
+                
+    # 3. Plain text
+    else:
+        try:
+            text = content.decode("utf-8")
+        except Exception:
+            text = content.decode("latin-1")
+            
+    # 4. Ingest text into RAG index
+    try:
+        documents = [
+            {
+                "content": text,
+                "source": filename,
+                "metadata": {
+                    "type": file.content_type or "text/plain",
+                    "size": len(content),
+                    "multimodal": "true" if is_image else "false"
+                }
+            }
+        ]
+        result = rag_engine.ingest_documents(documents)
+        return {
+            "success": True,
+            "filename": filename,
+            "extractedLength": len(text),
+            "isImage": is_image,
+            "result": result
+        }
+    except Exception as e:
+        logger.error("Ingestion failed: %s", e)
+        raise HTTPException(status_code=500, detail=f"Failed to ingest document: {str(e)}")
+
+
+@app.delete("/rag/clear")
+async def rag_clear():
+    """Clear the knowledge base."""
+    if not rag_engine:
+        raise HTTPException(status_code=503, detail="RAG engine not available")
+    return rag_engine.delete_collection()
+
+
 @app.get("/rag/stats")
 async def rag_stats():
     """Collection stats."""
     if not rag_engine:
         return {"backend": "unavailable"}
     return rag_engine.get_collection_stats()
+
+
+@app.get("/rag/chunks")
+async def rag_chunks():
+    """Get all chunks in the collection."""
+    if not rag_engine:
+        raise HTTPException(status_code=503, detail="RAG engine not available")
+    return {"results": rag_engine.get_all_chunks()}
+
+
+@app.post("/rag/vision-describe")
+async def rag_vision_describe(req: VisionDescribeRequest):
+    """Describe an image using multimodal llava model."""
+    if not ollama_manager:
+        raise HTTPException(status_code=503, detail="Ollama manager not available")
+    
+    prompt = req.prompt or (
+        "Describe this image in extreme detail. "
+        "If it is a diagram, chart, flow diagram, or technical graphic, explain all components, nodes, labels, data points, flows, and structural relationships. "
+        "If it has visible text, transcribe it verbatim."
+    )
+    
+    try:
+        result = await ollama_manager.generate(
+            model="moondream:latest",
+            prompt=prompt,
+            images=[req.image_base64]
+        )
+        return {"description": result.text}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -1071,7 +1675,7 @@ async def demo_roast_stream(req: DemoRoastRequest):
     async def event_generator() -> AsyncGenerator[str, None]:
         try:
             async for chunk in ollama_manager.generate_stream(
-                model="gemma2:2b",
+                model="qwen2.5:7b",
                 prompt=prompt,
                 system="You are a witty Hinglish roaster. Be funny, not mean.",
             ):
@@ -1101,7 +1705,7 @@ async def demo_temperature(req: DemoTemperatureRequest):
     for temp in temperatures:
         try:
             result = await ollama_manager.generate(
-                model="gemma2:2b",
+                model="qwen2.5:7b",
                 prompt=req.prompt,
                 system="You are a helpful assistant.",
                 options={"temperature": temp},
@@ -1122,33 +1726,87 @@ async def demo_temperature(req: DemoTemperatureRequest):
     return {"prompt": req.prompt, "results": results}
 
 
-@app.post("/demo/image")
-async def demo_image(req: DemoImageRequest):
-    """Image generation demo (uses Ollama or fallback)."""
-    # Ollama doesn't natively generate images, so we use a text-based fallback
-    # or llava for description generation
+@app.post("/demo/compare")
+async def demo_compare(req: DemoCompareRequest):
+    """
+    Side-by-side parameter comparison demo.
+    Runs the same prompt with two different configs (temperature, top_k, top_p, num_ctx)
+    and returns both results for the UnderstandAI dashboard.
+    """
+    async def run_with_config(cfg: dict) -> dict:
+        options = {
+            "temperature": float(cfg.get("temperature", 0.7)),
+            "top_k": int(cfg.get("top_k", 40)),
+            "top_p": float(cfg.get("top_p", 0.9)),
+            "num_ctx": int(cfg.get("num_ctx", 2048)),
+            "num_predict": 300,  # Cap output to keep RAM free
+        }
+        try:
+            if ollama_manager:
+                # Use qwen2.5:7b as it's the most capable model in the definitions
+                # and matches the UnderstandAI dashboard label.
+                result = await ollama_manager.generate(
+                    model="qwen2.5:7b",
+                    prompt=req.prompt,
+                    system="You are a helpful assistant. Answer concisely in 2-4 sentences.",
+                    options=options,
+                )
+                return {
+                    "text": result.text,
+                    "tokens": result.eval_count or len(result.text.split()),
+                    "latency": round(result.total_duration_ns / 1e9, 2) if result.total_duration_ns else 0,
+                    "config": options,
+                }
+        except Exception as exc:
+            logger.warning("demo_compare backend call failed: %s", exc)
+        # Graceful fallback
+        temp = options["temperature"]
+        if temp <= 0.3:
+            text = f"[Low temp={temp}] {req.prompt} — The answer follows deterministically from established facts, with minimal variation across runs."
+        elif temp <= 0.8:
+            text = f"[Mid temp={temp}] {req.prompt} — A balanced exploration of the topic, combining factual grounding with moderate creativity."
+        else:
+            text = f"[High temp={temp}] {req.prompt} — The model samples more broadly, introducing creative leaps and occasional unexpected associations! Results vary significantly between runs."
+        return {"text": text, "tokens": len(text.split()), "latency": 0, "config": options, "fallback": True}
+
+    result1, result2 = await asyncio.gather(
+        run_with_config(req.config1 or {}),
+        run_with_config(req.config2 or {}),
+    )
+
+    # Calculate embeddings for visualization
+    embeddings = {"prompt": [0, 0], "res1": [0, 0], "res2": [0, 0]}
     if ollama_manager:
         try:
-            result = await ollama_manager.generate(
-                model="gemma2:2b",
-                prompt=f"Describe a visual scene based on this prompt in vivid detail, "
-                       f"as if describing an image: {req.prompt}",
-                system="You are an image description generator. Describe scenes vividly.",
+            # Use a fast embedding model if available, otherwise OMan.embed handles mock fallback
+            model = "nomic-embed-text"
+            p_emb, r1_emb, r2_emb = await asyncio.gather(
+                ollama_manager.embed(model, req.prompt),
+                ollama_manager.embed(model, result1["text"]),
+                ollama_manager.embed(model, result2["text"]),
             )
-            return {
-                "prompt": req.prompt,
-                "description": result.text,
-                "type": "description",
-                "note": "Ollama does not support image generation. This is a text description.",
+            embeddings = {
+                "prompt": {
+                    "projection": p_emb[:2] if p_emb else [0, 0],
+                    "raw": p_emb[:12] if p_emb else [0] * 12
+                },
+                "res1": {
+                    "projection": r1_emb[:2] if r1_emb else [0, 0],
+                    "raw": r1_emb[:12] if r1_emb else [0] * 12
+                },
+                "res2": {
+                    "projection": r2_emb[:2] if r2_emb else [0, 0],
+                    "raw": r2_emb[:12] if r2_emb else [0] * 12
+                },
             }
         except Exception:
             pass
 
     return {
         "prompt": req.prompt,
-        "description": f"A vivid visualization of: {req.prompt}",
-        "type": "fallback",
-        "note": "Image generation unavailable — this is a fallback description.",
+        "result1": result1,
+        "result2": result2,
+        "embeddings": embeddings
     }
 
 
@@ -1317,3 +1975,93 @@ async def memory_stats():
     if not memory_manager:
         return {"total_agents": 0}
     return await memory_manager.get_memory_stats()
+
+# ── New Demo Endpoints ──────────────────────────────────────────────────────
+
+
+@app.post("/system/switch-scene")
+async def switch_scene(scene: str):
+    """
+    Trigger RAM cleanup and prewarming for a specific dashboard.
+    """
+    prewarmer = await get_prewarmer()
+    await prewarmer.switch_scene(scene)
+    return {"status": "success", "scene": scene}
+
+
+@app.post("/demo/roast")
+async def demo_roast(req: DemoRoastRequest):
+    """Generate a hilarious Hinglish roast for a given occupation/topic."""
+    
+    # Contextual fallbacks in case LLM is down
+    fallbacks = {
+        "software engineer": "Bhai, 2 line ka code likhne ke liye 4 ghante StackOverflow pe bitate ho, aur fir bolte ho 'I am building the future'!",
+        "it engineer": "Arre IT engineer saab, router restart karne ke alawa bhi kuch aata hai? Pure din bas 'ticket raise karo' bol ke nikal jaate ho!",
+        "manager": "Meeting pe meeting, but output zero! Inka bas chale toh 'meeting to discuss the next meeting' ka bhi calendar invite bhej dein.",
+        "hr": "Bhai, 'we will get back to you' bol ke toh gayab hi ho jate ho. Corporate ghosting ka asli master toh aap hi ho!",
+        "developer": "Coding kam, coffee break zyada. Pura din bas bugs ko features bol ke clients ko ullu banate rehte ho!",
+        "tester": "Dev ne code likha nahi ki aapne bug dhund liya. Itna negativity laate kahan se ho bhai?",
+    }
+    
+    topic_lower = req.topic.lower()
+    fallback_roast = fallbacks.get(topic_lower)
+    
+    # Try generic fallback if specific one not found
+    if not fallback_roast:
+        for key, val in fallbacks.items():
+            if key in topic_lower:
+                fallback_roast = val
+                break
+        if not fallback_roast:
+            fallback_roast = f"Arre {req.topic} saab, aapka kaam dekh ke toh logic bhi suicide kar le! Itna talent laate kahan se ho?"
+
+    if not ollama_manager:
+        return {"roast": fallback_roast}
+    
+    prompt = f"""You are a legendary Hinglish roast master. Roast this profession: {req.topic}.
+    Rules:
+    - Use 'Bhai', 'Arre', 'Yaar' style Hinglish.
+    - Focus on corporate reality vs expectation.
+    - Exactly 2 sentences.
+    - Be witty and hilarious.
+    - Output ONLY the roast text."""
+    
+    try:
+        # Use gemma2:2b for speed if available, otherwise qwen
+        model = "gemma2:2b" if "gemma2:2b" in ollama_manager._loaded_models else "qwen2.5:7b"
+        result = await ollama_manager.generate(
+            model=model,
+            prompt=prompt,
+            system="You are a funny Hinglish roast master.",
+        )
+        roast = result.text.strip().replace('"', '')
+        if len(roast) < 10:
+            return {"roast": fallback_roast}
+        return {"roast": roast}
+    except Exception as e:
+        logger.error(f"Roast generation failed: {e}")
+        return {"roast": fallback_roast}
+
+@app.post("/demo/music")
+async def demo_music(req: DemoMusicRequest):
+    """Generate music using local MusicGen."""
+    path = await generate_music(req.prompt)
+    if not path:
+        raise HTTPException(status_code=500, detail="Music generation failed")
+    return {"status": "success", "file": path}
+
+@app.post("/demo/voice")
+async def demo_voice(req: DemoVoiceRequest):
+    """Generate voice using local Kokoro."""
+    path = await generate_voice(req.text)
+    if not path:
+        raise HTTPException(status_code=500, detail="Voice generation failed")
+    return {"status": "success", "file": path}
+
+@app.post("/demo/image")
+async def demo_image(req: DemoImageRequest):
+    """Generate image using local DreamShaper."""
+    result = await generate_image(req.prompt)
+    if "error" in result:
+        raise HTTPException(status_code=500, detail=result["error"])
+    return {"status": "success", "file": result["file"]}

@@ -34,6 +34,14 @@ const colorHexMap: Record<string, string> = {
   violet: 'oklch(0.7 0.2 300)',
 }
 
+type GlowColor = 'cyan' | 'emerald' | 'amber' | 'rose' | 'violet'
+
+function toGlowColor(color: string): GlowColor {
+  return ['cyan', 'emerald', 'amber', 'rose', 'violet'].includes(color)
+    ? color as GlowColor
+    : 'cyan'
+}
+
 interface AgentCardProps {
   agent: Agent
   index?: number
@@ -55,6 +63,7 @@ function formatTokens(tokens: number): string {
 
 export function AgentCard({ agent, index = 0 }: AgentCardProps) {
   const statusColor = statusColorMap[agent.status]
+  const agentColor = toGlowColor(agent.color)
   const isPulsing = agent.status === 'thinking' || agent.status === 'working'
 
   // Re-render every second to update elapsed time
@@ -100,13 +109,13 @@ export function AgentCard({ agent, index = 0 }: AgentCardProps) {
               <h3
                 className={cn(
                   'text-lg font-bold font-mono tracking-wider truncate',
-                  getGlowColor(agent.color).text
+                  getGlowColor(agentColor).text
                 )}
-                style={{ color: colorHexMap[agent.color] }}
+                style={{ color: colorHexMap[agentColor] }}
               >
                 {agent.name}
               </h3>
-              <CyberBadge label={agent.role} color={agent.color} variant="outline" />
+              <CyberBadge label={agent.role} color={agentColor} variant="outline" />
             </div>
           </div>
 

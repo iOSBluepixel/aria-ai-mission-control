@@ -1,5 +1,6 @@
 'use client'
 
+import { getGatewayUrl } from '@/services/backend'
 import { useMissionStore } from '@/stores/mission-store'
 import { GlowingCard, PulseIndicator, CyberBadge } from '@/components/shared/GlowingCard'
 import { motion } from 'framer-motion'
@@ -118,42 +119,35 @@ export function AgentQuickView() {
 }
 
 export function QuickActions() {
-  const { agents, updateAgent, addActivity, setCurrentScene } = useMissionStore()
+  const { setCurrentScene } = useMissionStore()
 
-  const handleActivateSwarm = () => {
-    agents.forEach((agent, i) => {
-      setTimeout(() => {
-        updateAgent(agent.id, { status: 'thinking', progress: 10, startTime: Date.now() })
-        addActivity({
-          id: `activate-${agent.id}-${Date.now()}`,
-          timestamp: Date.now(),
-          agent: agent.name,
-          type: 'system',
-          message: `Agent ${agent.name} initialized and ready for task assignment`,
-          color: agent.color,
-        })
-      }, i * 300)
-    })
+  const handleActivateSwarm = async () => {
+    try {
+      await fetch(getGatewayUrl('/swarm/launch'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mission: 'Initialize swarm agents and establish baseline operational readiness.',
+          mode: 'collaborative',
+        }),
+      })
+    } catch (error) {
+      console.error('Failed to activate swarm:', error)
+    }
   }
 
-  const handleLaunchMission = () => {
-    agents.forEach((agent, i) => {
-      setTimeout(() => {
-        updateAgent(agent.id, { 
-          status: 'working', 
-          progress: Math.floor(Math.random() * 30) + 10,
-          lastOutput: `Processing ${agent.task.toLowerCase()}...`,
-        })
-        addActivity({
-          id: `mission-${agent.id}-${Date.now()}`,
-          timestamp: Date.now(),
-          agent: agent.name,
-          type: 'action',
-          message: `Starting work on: ${agent.task}`,
-          color: agent.color,
-        })
-      }, i * 500)
-    })
+  const handleLaunchMission = async () => {
+    try {
+      await fetch(getGatewayUrl('/mission/start'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          description: 'Deploy full system architecture and begin comprehensive analysis mission.',
+        }),
+      })
+    } catch (error) {
+      console.error('Failed to launch mission:', error)
+    }
   }
 
   return (
@@ -181,7 +175,7 @@ export function QuickActions() {
         <motion.button
           whileHover={{ scale: 1.02 }}
           whileTap={{ scale: 0.98 }}
-          onClick={() => setCurrentScene('demos')}
+          onClick={() => setCurrentScene('models-demo')}
           className="w-full px-3 py-2 rounded-md bg-amber-glow/10 border border-amber-glow/30 text-amber-glow text-xs font-mono font-bold hover:bg-amber-glow/20 transition-colors"
         >
           🎯 RUN DEMO
@@ -189,7 +183,7 @@ export function QuickActions() {
         <motion.button
           whileHover={{ scale: 1.02 }}
           whileTap={{ scale: 0.98 }}
-          onClick={() => setCurrentScene('reveal')}
+          onClick={() => setCurrentScene('problem-solver')}
           className="w-full px-3 py-2 rounded-md bg-rose-glow/10 border border-rose-glow/30 text-rose-glow text-xs font-mono font-bold hover:bg-rose-glow/20 transition-colors"
         >
           🏆 FINAL REVEAL

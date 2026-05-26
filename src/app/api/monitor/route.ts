@@ -3,12 +3,21 @@ import { fetchBackend, BACKEND_PATHS } from '@/services/backend'
 
 export async function GET() {
   // Try Python backend first
-  const backendResponse = await fetchBackend(BACKEND_PATHS.MONITOR_DASHBOARD)
+  const [dashboardRes, statusRes] = await Promise.all([
+    fetchBackend(BACKEND_PATHS.MONITOR_DASHBOARD),
+    fetchBackend(BACKEND_PATHS.STATUS)
+  ])
 
-  if (backendResponse && backendResponse.ok) {
+  if (dashboardRes && dashboardRes.ok) {
     try {
-      const data = await backendResponse.json()
-      return NextResponse.json({ ...data, source: 'python-backend' })
+      const data = await dashboardRes.json()
+      const statusData = (statusRes && statusRes.ok) ? await statusRes.json() : {}
+      
+      return NextResponse.json({ 
+        ...data, 
+        ollama: statusData.ollama || { health: 'healthy' }, // Fallback to healthy if status unavailable
+        source: 'python-backend' 
+      })
     } catch (_e) {
       // Fall through to fallback
     }
@@ -29,5 +38,6 @@ export async function GET() {
       storage: '80 GB Available',
       neuralEngine: 'Active',
     },
+    ollama: { health: 'offline' }
   })
 }

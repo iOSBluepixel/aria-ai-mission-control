@@ -34,7 +34,7 @@ MODEL_CONTEXT_WINDOWS: Dict[str, int] = {
     "phi3:mini": 4_096,            # 4K
     "gemma2:2b": 8_192,            # 8K
     "deepseek-coder:6.7b": 16_384, # 16K
-    "llava:7b": 4_096,             # 4K
+    "moondream:latest": 4_096,     # 4K
     "llama3.2:3b": 8_192,          # 8K
 }
 
@@ -144,7 +144,7 @@ class AgentMemoryManager:
     * Conversation history is bounded per agent; when the token budget
       approaches the context window limit, the oldest turns are
       automatically summarized and removed from short-term memory.
-    * Shared context is a simple key-value store that any agent can read
+      * Shared context is a simple key-value store that any agent can read
       or write, enabling cross-agent information sharing.
     * Memory is persisted to ``./storage/agent_memory/`` as JSON files.
     * The class is a singleton: use ``get_instance()`` to obtain it.
@@ -196,7 +196,7 @@ class AgentMemoryManager:
             "devops": "qwen2.5:7b",
             "researcher": "gemma2:2b",
             "product": "qwen2.5:7b",
-            "uiux": "llava:7b",
+            "uiux": "moondream:latest",
             "summarizer": "gemma2:2b",
         }
 

@@ -1,6 +1,6 @@
 # See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
 
-# dependencies
+# ── Node / Next.js ──────────────────────────────────────────────────────────
 node_modules
 /.pnp
 .pnp.*
@@ -9,46 +9,93 @@ node_modules
 !.yarn/plugins
 !.yarn/releases
 !.yarn/versions
-
-# testing
 /coverage
-
-# next.js
 /.next/
 /out/
-
-# production
 /build
 
-# misc
-.DS_Store
+# ── Private keys & certificates ─────────────────────────────────────────────
 *.pem
+*.key
+*.p12
+*.crt
+*.cert
+*.pfx
 
-# debug
+# ── Environment / secrets (NEVER commit these) ───────────────────────────────
+.env
+.env.*
+!.env.example
+
+# ── Logs ────────────────────────────────────────────────────────────────────
+*.log
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
+dev.log
+dev.out.log
+server.log
+frontend.log
+frontend.pid
 
-# env files (can opt-in for committing if needed)
-.env*
+# ── macOS artifacts ─────────────────────────────────────────────────────────
+.DS_Store
+.AppleDouble
+.LSOverride
 
-# vercel
+# ── Vercel / Deployment ──────────────────────────────────────────────────────
 .vercel
 
-
-# typescript
+# ── TypeScript build info ────────────────────────────────────────────────────
 *.tsbuildinfo
 next-env.d.ts
+
+# ── Prisma generated client (regenerated from schema) ───────────────────────
+node_modules/.prisma
+
+# ── Python (AI Engine) ──────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+mini-services/ai-engine/venv/
+mini-services/ai-engine/.venv/
+mini-services/ai-engine/__pycache__/
+mini-services/ai-engine/app/__pycache__/
+
+# ── ChromaDB vector store data (large, generated) ───────────────────────────
+mini-services/ai-engine/storage/chroma_db/
+
+# ── Generated code workspaces (large, runtime-generated) ────────────────────
+mini-services/ai-engine/workspaces/
+mini-services/ai-engine/storage/generated/
+mini-services/ai-engine/checkpoints/
+
+# ── Agent memory (runtime data) ──────────────────────────────────────────────
+mini-services/ai-engine/storage/memory/
+
+# ── Tool & AI config files ───────────────────────────────────────────────────
 local-*
 .claude
 .z-ai-config
-*.log
-dev.log
-dev.out.log
-test
+.zscripts/
 prompt
 
-server.log
-# Skills directory
+# ── Database files (SQLite, generated) ──────────────────────────────────────
+*.db
+*.sqlite
+*.sqlite3
+db/
+
+# ── Skills directory ────────────────────────────────────────────────────────
 /skills/
+
+# ── Other ────────────────────────────────────────────────────────────────────
+worklog.md
+frontend_dist/
+agent-ctx/
+understand-ai/
+download/
+examples/

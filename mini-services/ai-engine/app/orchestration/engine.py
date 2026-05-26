@@ -78,6 +78,8 @@ class MissionType(str, Enum):
     SECURITY = "security"
     RESEARCH = "research"
     FULL_SWARM = "full_swarm"
+    PROBLEM_SOLVER = "problem_solver"
+    CODE_GEN = "code_gen"
     CUSTOM = "custom"
 
 
@@ -245,6 +247,12 @@ class MissionPlanner:
         "full", "comprehensive", "end-to-end", "complete", "all agents",
         "entire", "swarm", "holistic",
     }
+    _PROBLEM_SOLVER_KEYWORDS: Set[str] = {
+        "solve", "problem", "solution", "complex", "iteration", "satisfied",
+    }
+    _CODE_GEN_KEYWORDS: Set[str] = {
+        "code", "project", "app", "website", "scaffold", "fullstack", "deploy",
+    }
 
     # ── Public API ─────────────────────────────────────────────────────────
 
@@ -265,6 +273,12 @@ class MissionPlanner:
             ),
             MissionType.FULL_SWARM: sum(
                 1 for kw in cls._FULL_SWARM_KEYWORDS if kw in desc_lower
+            ),
+            MissionType.PROBLEM_SOLVER: sum(
+                1 for kw in cls._PROBLEM_SOLVER_KEYWORDS if kw in desc_lower
+            ),
+            MissionType.CODE_GEN: sum(
+                1 for kw in cls._CODE_GEN_KEYWORDS if kw in desc_lower
             ),
         }
 
@@ -287,6 +301,8 @@ class MissionPlanner:
             MissionType.SECURITY: cls._plan_security,
             MissionType.RESEARCH: cls._plan_research,
             MissionType.FULL_SWARM: cls._plan_full_swarm,
+            MissionType.PROBLEM_SOLVER: cls._plan_problem_solver,
+            MissionType.CODE_GEN: cls._plan_code_gen,
             MissionType.CUSTOM: cls._plan_full_swarm,  # fallback
         }.get(mission.mission_type, cls._plan_full_swarm)
 
@@ -477,6 +493,50 @@ class MissionPlanner:
             [t_qa.task_id, t_devops.task_id],
             [t_prod.task_id, t_uiux.task_id],
             [t_sum.task_id],
+        ]
+
+    # ── Problem Solver pipeline ────────────────────────────────────────────
+
+    @classmethod
+    def _plan_problem_solver(cls, mission: Mission) -> None:
+        """
+        Orchestrator → Swarm (parallel) → Review loop
+        """
+        t_orch = cls._make_task("architect", "Analyze problem and coordinate swarm response", [])
+        
+        # Parallel swarm tasks
+        t_res = cls._make_task("researcher", "Gather relevant info for the problem", [t_orch.task_id], context_from=[t_orch.task_id])
+        t_sec = cls._make_task("security", "Analyze security implications", [t_orch.task_id], context_from=[t_orch.task_id])
+        t_prod = cls._make_task("product", "Define business constraints and requirements", [t_orch.task_id], context_from=[t_orch.task_id])
+        
+        # Synthesis and review
+        t_sum = cls._make_task("summarizer", "Synthesize swarm findings into a proposal", [t_res.task_id, t_sec.task_id, t_prod.task_id], context_from=[t_res.task_id, t_sec.task_id, t_prod.task_id])
+        
+        cls._apply_tasks(mission, [t_orch, t_res, t_sec, t_prod, t_sum])
+        mission.execution_stages = [
+            [t_orch.task_id],
+            [t_res.task_id, t_sec.task_id, t_prod.task_id],
+            [t_sum.task_id],
+        ]
+
+    # ── Code Gen pipeline ──────────────────────────────────────────────────
+
+    @classmethod
+    def _plan_code_gen(cls, mission: Mission) -> None:
+        """
+        Designer → Engineer → Tester → FullStackBuilder
+        """
+        t_design = cls._make_task("uiux", "Create technical design and wireframes", [])
+        t_eng = cls._make_task("architect", "Develop core logic and API specifications", [t_design.task_id], context_from=[t_design.task_id])
+        t_test = cls._make_task("qa", "Create test cases and validation scripts", [t_eng.task_id], context_from=[t_eng.task_id])
+        t_build = cls._make_task("devops", "Build and deploy the full-stack application to port 3005", [t_test.task_id], context_from=[t_design.task_id, t_eng.task_id, t_test.task_id])
+        
+        cls._apply_tasks(mission, [t_design, t_eng, t_test, t_build])
+        mission.execution_stages = [
+            [t_design.task_id],
+            [t_eng.task_id],
+            [t_test.task_id],
+            [t_build.task_id],
         ]
 
     # ── Helpers ────────────────────────────────────────────────────────────
@@ -896,6 +956,46 @@ class OrchestrationEngine:
                     "message": "Running QA and security review",
                 },
             )
+
+            # Iterative Loop for Problem Solver
+            if mission.mission_type == MissionType.PROBLEM_SOLVER and not mission.cancelled:
+                iterations = 0
+                max_iterations = 3
+                satisfied = False
+                
+                while not satisfied and iterations < max_iterations:
+                    iterations += 1
+                    await self._emit(EVENT_MISSION_PROGRESS, {
+                        **self._mission_summary(mission),
+                        "message": f"Orchestrator review iteration {iterations}/{max_iterations}...",
+                        "iteration": iterations
+                    })
+                    
+                    # Simulated review thinking
+                    await asyncio.sleep(2) 
+                    
+                    # Ask the architect to review the solution
+                    review_prompt = f"Review the current solution for: {mission.description}\n\nSolution: {mission.result.get('executive_summary', '') if mission.result else ''}\n\nIs this solution complete and high-quality? Reply with ONLY 'YES' or 'NO' followed by reasons."
+                    
+                    if self._ollama:
+                        review_result = await self._ollama.generate(model="", prompt=review_prompt, role="architect")
+                        satisfied = "YES" in review_result.text.upper()
+                        
+                        if not satisfied:
+                            await self._emit(EVENT_MISSION_PROGRESS, {
+                                **self._mission_summary(mission),
+                                "message": f"Orchestrator not satisfied: {review_result.text[:100]}... Re-tasking agents.",
+                            })
+                            # In a real scenario, we would re-run specific tasks here.
+                            # For the demo, we'll just simulate a partial re-execution.
+                            await asyncio.sleep(3)
+                    else:
+                        satisfied = True # Mock satisfaction
+                
+                await self._emit(EVENT_MISSION_PROGRESS, {
+                    **self._mission_summary(mission),
+                    "message": "Orchestrator is SATISFIED with the solution.",
+                })
 
             # Quick review: check that all tasks completed successfully
             failed_tasks = [

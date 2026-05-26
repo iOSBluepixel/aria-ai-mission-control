@@ -51,7 +51,7 @@ export async function fetchBackend(
         'Content-Type': 'application/json',
         ...options?.headers,
       },
-      signal: options?.signal ?? AbortSignal.timeout(10000), // 10s timeout
+      signal: options?.signal ?? AbortSignal.timeout(120000), // 120s timeout — Heavy models take time
     })
     return response
   } catch (_e) {
@@ -95,60 +95,122 @@ export async function connectWebSocket(options?: {
   onEvent?: (event: string, data: unknown) => void
   onConnect?: () => void
   onDisconnect?: () => void
-}): Promise<{ disconnect: () => void; socket: unknown }> {
+}): Promise<{ disconnect: () => void; socket: any }> {
   // Only connect on the client side
   if (typeof window === 'undefined') {
     return { disconnect: () => {}, socket: null }
   }
 
   try {
-    const { io } = await import('socket.io-client')
-
-    const socket = io('/', {
-      query: { XTransformPort: BACKEND_PORT },
-      transports: ['websocket', 'polling'],
-      reconnection: true,
-      reconnectionAttempts: 20,
-      reconnectionDelay: 2000,
-      timeout: 10000,
-    })
-
-    socket.on('connect', () => {
-      options?.onConnect?.()
-    })
-
-    socket.on('disconnect', () => {
-      options?.onDisconnect?.()
-    })
-
-    socket.on('connect_error', () => {
-      options?.onDisconnect?.()
-    })
-
-    // Listen for common backend events
-    const eventTypes = [
-      'agent_status',
-      'agent_output',
-      'metrics_update',
-      'swarm_update',
-      'system_status',
-      'activity',
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+    const host = window.location.host
+    const hostname = window.location.hostname
+    const wsUrls = [
+      // Caddy gateway path, used when the app is opened through port 81.
+      `${protocol}//${host}/ws?XTransformPort=${BACKEND_PORT}`,
+      // Direct backend path, used when the app is opened through Next dev/prod.
+      `${protocol}//${hostname || 'localhost'}:${BACKEND_PORT}/ws`,
     ]
 
-    eventTypes.forEach((eventType) => {
-      socket.on(eventType, (data: unknown) => {
-        options?.onEvent?.(eventType, data)
-      })
-    })
+    const listeners: Record<string, Array<(data?: unknown) => void>> = {}
+    const sendQueue: any[] = []
+    let socket: WebSocket | null = null
+    let connected = false
+    let closedByClient = false
+    let activeUrlIndex = 0
+
+    const socketProxy = {
+      on: (event: string, callback: (data?: unknown) => void) => {
+        if (!listeners[event]) listeners[event] = []
+        listeners[event].push(callback)
+      },
+      emit: (event: string, data: any) => {
+        if (socket?.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify({ type: event, ...data }))
+        } else {
+          sendQueue.push({ type: event, ...data })
+        }
+      },
+      send: (data: any) => {
+        if (socket?.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify(data))
+        } else {
+          sendQueue.push(data)
+        }
+      },
+      disconnect: () => {
+        closedByClient = true
+        socket?.close()
+      },
+      get readyState() {
+        return socket?.readyState ?? WebSocket.CLOSED
+      },
+    }
+
+    const connectTo = (urlIndex: number) => {
+      activeUrlIndex = urlIndex
+      socket = new WebSocket(wsUrls[urlIndex])
+
+      socket.onopen = () => {
+        connected = true
+        options?.onConnect?.()
+        listeners.connect?.forEach(cb => cb())
+        while (sendQueue.length > 0 && socket?.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify(sendQueue.shift()))
+        }
+      }
+
+      socket.onclose = () => {
+        if (closedByClient) {
+          options?.onDisconnect?.()
+          listeners.disconnect?.forEach(cb => cb())
+          return
+        }
+
+        if (!connected && activeUrlIndex < wsUrls.length - 1) {
+          connectTo(activeUrlIndex + 1)
+          return
+        }
+
+        options?.onDisconnect?.()
+        listeners.disconnect?.forEach(cb => cb())
+      }
+
+      socket.onerror = () => {
+        if (!connected) {
+          socket?.close()
+        }
+      }
+
+      socket.onmessage = (event) => {
+        try {
+          const message = JSON.parse(event.data)
+          const type = message.type
+          const data = message.data || message
+
+          if (type && listeners[type]) {
+            listeners[type].forEach(cb => cb(data))
+          }
+
+          if (type) {
+            options?.onEvent?.(type, data)
+          }
+        } catch (err) {
+          console.warn('Failed to parse WebSocket message:', err)
+        }
+      }
+    }
+
+    connectTo(0)
 
     return {
       disconnect: () => {
-        socket.disconnect()
+        closedByClient = true
+        socket?.close()
       },
-      socket,
+      socket: socketProxy,
     }
   } catch (_e) {
-    // socket.io-client not available
     return { disconnect: () => {}, socket: null }
   }
 }

@@ -150,19 +150,53 @@ class OllamaEmbeddingFunction:
         self._client: Any = None
         self._available: Optional[bool] = None
 
-    # -- ChromaDB interface --------------------------------------------------
+    @staticmethod
+    def _clean_texts(texts: Any) -> List[str]:
+        """Flatten and stringify input to ensure it is always a flat list of strings."""
+        if texts is None:
+            return []
+        if isinstance(texts, str):
+            return [texts]
+        
+        flat: List[str] = []
+        if isinstance(texts, (list, tuple, set)):
+            for item in texts:
+                if isinstance(item, (list, tuple, set)):
+                    flat.extend(OllamaEmbeddingFunction._clean_texts(item))
+                else:
+                    flat.append(str(item))
+        else:
+            flat.append(str(texts))
+        return flat
 
-    def __call__(self, input: List[str]) -> List[List[float]]:  # noqa: A002
+    def __call__(self, input: Any) -> List[List[float]]:  # noqa: A002
         """ChromaDB calls this with a list of strings; returns list of vectors."""
         return self.embed(input)
+
+    def embed_query(self, query: Any = "", input: Any = "", *args, **kwargs) -> Any:
+        """Embed query string(s) for search, returning appropriate list/vector shape."""
+        val = query or input
+        is_list = isinstance(val, (list, tuple, set))
+        cleaned = self._clean_texts(val)
+        res = self.embed(cleaned)
+        if is_list:
+            return res
+        return res[0] if res else [0.0] * 384
+
+    def embed_documents(self, documents: Any = None, input: Any = None, *args, **kwargs) -> List[List[float]]:
+        """Embed multiple document strings."""
+        docs = documents or input or []
+        cleaned = self._clean_texts(docs)
+        return self.embed(cleaned)
 
     def name(self) -> str:  # pragma: no cover
         return f"ollama-{self.model_name}"
 
     # -- Core logic ----------------------------------------------------------
 
-    def embed(self, texts: List[str]) -> List[List[float]]:
+    def embed(self, texts: Any) -> List[List[float]]:
         """Return embeddings for *texts*, falling back to hash vectors."""
+        texts = self._clean_texts(texts)
         if self._available is False:
             return self._fallback_embed(texts)
 
@@ -185,14 +219,41 @@ class OllamaEmbeddingFunction:
                 self._available = False
             return self._fallback_embed(texts)
 
+    async def embed_async(self, texts: Any) -> List[List[float]]:
+        """Asynchronous version of embed()."""
+        texts = self._clean_texts(texts)
+        if self._available is False:
+            return self._fallback_embed(texts)
+
+        try:
+            import httpx
+            async with httpx.AsyncClient(base_url=self.base_url, timeout=60.0) as client:
+                results = []
+                for text in texts:
+                    resp = await client.post(
+                        "/api/embeddings",
+                        json={"model": self.model_name, "prompt": text}
+                    )
+                    if resp.status_code == 200:
+                        results.append(resp.json()["embedding"])
+                    else:
+                        raise Exception(f"Ollama returned {resp.status_code}")
+                self._available = True
+                return results
+        except Exception as exc:
+            if self._available is None:
+                logger.warning("Ollama async embeddings unavailable (%s). Falling back.", exc)
+                self._available = False
+            return self._fallback_embed(texts)
+
     @staticmethod
-    def _fallback_embed(texts: List[str]) -> List[List[float]]:
+    def _fallback_embed(texts: Any) -> List[List[float]]:
         """
         Produce a deterministic pseudo-embedding from text hashes.
         Dim = 384 to match nomic-embed-text output size.
         """
+        texts = OllamaEmbeddingFunction._clean_texts(texts)
         import hashlib
-
         dim = 384
         vectors: List[List[float]] = []
         for text in texts:
@@ -239,21 +300,41 @@ class InMemorySearchBackend:
 
     def search(self, query: str, max_results: int, threshold: float) -> List[Dict[str, Any]]:
         query_terms = set(query.lower().split())
+        logger.info("RAG memory-space search query terms: %s", query_terms)
         query_emb = self._embed_fn.embed([query])[0]
         scored: List[Dict[str, Any]] = []
 
+        # If we are using hash embeddings (because Ollama is not accessible)
+        is_mock_embedding = self._embed_fn._available is False
+        logger.info("Ollama embeddings status: %s (using %s embeddings)", 
+                    "Available" if not is_mock_embedding else "Unavailable",
+                    "real" if not is_mock_embedding else "mock hash-based")
+
         for chunk in self._chunks:
-            # TF overlap score
-            chunk_terms = set(chunk.text.lower().split())
-            overlap = len(query_terms & chunk_terms)
-            tf_score = overlap / max(len(query_terms), 1)
+            # Better text containment overlap score
+            chunk_text_lower = chunk.text.lower()
+            matches = 0
+            for term in query_terms:
+                clean_term = term.rstrip('s').rstrip('es')
+                if len(clean_term) >= 3 and clean_term in chunk_text_lower:
+                    matches += 1
+                elif term in chunk_text_lower:
+                    matches += 1
+            tf_score = matches / max(len(query_terms), 1)
 
             # Cosine similarity on hash embeddings
             cos = _cosine_similarity(query_emb, chunk.embedding)
 
-            # Blend both signals
-            blended = 0.4 * tf_score + 0.6 * cos
-            if blended >= threshold:
+            # Blend signals: if mock embeddings are used, rely more on tf_score (keyword containment)
+            if is_mock_embedding:
+                blended = 0.8 * tf_score + 0.2 * cos
+            else:
+                blended = 0.4 * tf_score + 0.6 * cos
+
+            # If using mock fallback, lower threshold slightly to prevent zero-result UI dead ends
+            active_threshold = max(0.25, threshold - 0.2) if is_mock_embedding else threshold
+
+            if blended >= active_threshold:
                 scored.append(
                     {
                         "chunk": chunk.text,
@@ -264,6 +345,10 @@ class InMemorySearchBackend:
                 )
 
         scored.sort(key=lambda r: r["score"], reverse=True)
+        logger.info("Search matched %d chunks. Returning top %d.", len(scored), max_results)
+        for idx, item in enumerate(scored[:3]):
+            logger.info("  - Match #%d: score=%s, source='%s', preview='%s...'", 
+                        idx + 1, item["score"], item["source"], item["chunk"][:80].replace('\n', ' '))
         return scored[:max_results]
 
     @property
@@ -312,6 +397,7 @@ class RAGEngine:
 
     def __init__(self, rag_config: Any | None = None) -> None:
         self.cfg = rag_config or config.rag
+        self.synthesis_model = getattr(self.cfg, "synthesis_model", "qwen2.5:7b")
         self._chroma_client: Any = None
         self._collection: Any = None
         self._embed_fn = OllamaEmbeddingFunction(model_name=self.cfg.embedding_model)
@@ -319,6 +405,18 @@ class RAGEngine:
         self._using_fallback = False
         self._initialized = False
         self._total_chunks = 0
+
+    def update_config(self, embedding_model: str | None = None, synthesis_model: str | None = None) -> None:
+        """Update active embedding and synthesis models at runtime."""
+        if embedding_model:
+            logger.info("RAG: Updating embedding model to '%s'", embedding_model)
+            self.cfg.embedding_model = embedding_model
+            self._embed_fn = OllamaEmbeddingFunction(model_name=embedding_model)
+            if self._collection:
+                self._collection._embedding_function = self._embed_fn
+        if synthesis_model:
+            logger.info("RAG: Updating synthesis model to '%s'", synthesis_model)
+            self.synthesis_model = synthesis_model
 
     # ------------------------------------------------------------------
     # Initialisation
@@ -332,27 +430,71 @@ class RAGEngine:
         if self._initialized:
             return
 
-        # Start with fallback mode and load knowledge base into it
-        # Then try to upgrade to ChromaDB if available
-        self._using_fallback = True
-        self._chroma_client = None
-        self._collection = None
-
-        # Load the built-in knowledge base into in-memory fallback first
-        # This ensures we always have search capability
         try:
-            self._load_knowledge_base_to_fallback()
-        except Exception as exc:
-            logger.warning("Failed to load knowledge base into fallback: %s", exc)
+            import chromadb
+            logger.info("Initializing ChromaDB persistent client at %s", self.cfg.chroma_persist_dir)
+            self._chroma_client = chromadb.PersistentClient(path=self.cfg.chroma_persist_dir)
+            self._collection = self._chroma_client.get_or_create_collection(
+                name=self.cfg.collection_name,
+                embedding_function=self._embed_fn,
+                metadata={"hnsw:space": "cosine"},
+            )
+            self._using_fallback = False
+            
+            # If collection is empty, load the built-in knowledge base
+            if self._collection.count() == 0:
+                self._load_knowledge_base_to_chroma()
+            else:
+                # Sync existing ChromaDB database records to local fallback
+                self._sync_chroma_to_fallback()
+                
+            logger.info("ChromaDB initialized successfully. Collection count: %d", self._collection.count())
+        except Exception as e:
+            logger.warning("ChromaDB initialization failed: %s. Falling back to in-memory storage.", e)
+            self._using_fallback = True
+            self._chroma_client = None
+            self._collection = None
 
-        # Skip ChromaDB for now - the in-memory backend works great
-        # ChromaDB can be enabled later when Ollama embeddings are available
-        # and the ONNX model download doesn't block startup
-        self._using_fallback = True
+            # Load the built-in knowledge base in the background
+            import asyncio
+            try:
+                loop = asyncio.get_running_loop()
+                loop.create_task(self._load_knowledge_base_to_fallback())
+            except RuntimeError:
+                try:
+                    asyncio.run(self._load_knowledge_base_to_fallback())
+                except Exception as exc:
+                    logger.error("Failed to run fallback loader synchronously: %s", exc)
 
         self._initialized = True
 
-    def _load_knowledge_base_to_fallback(self) -> None:
+    def _sync_chroma_to_fallback(self) -> None:
+        """Fetch all chunks from ChromaDB and load them into the in-memory fallback search backend."""
+        try:
+            res = self._collection.get()
+            if res and "documents" in res:
+                documents = res.get("documents") or []
+                ids = res.get("ids") or []
+                metadatas = res.get("metadatas") or []
+                in_mem_chunks = []
+                for cid, doc, meta in zip(ids, documents, metadatas):
+                    source = meta.get("source", "Unknown") if meta else "Unknown"
+                    in_mem_chunks.append(
+                        _InMemoryChunk(
+                            id=cid,
+                            text=doc,
+                            source=source,
+                            metadata=meta or {},
+                            embedding=[],
+                        )
+                    )
+                self._fallback.add(in_mem_chunks)
+                self._total_chunks = len(in_mem_chunks)
+                logger.info("Synchronized %d existing chunks from ChromaDB to in-memory fallback.", len(in_mem_chunks))
+        except Exception as e:
+            logger.error("Failed to sync ChromaDB chunks to fallback: %s", e)
+
+    async def _load_knowledge_base_to_fallback(self) -> None:
         """Load the pre-built knowledge base into the in-memory backend."""
         if self._fallback.count > 0:
             return  # Already loaded
@@ -381,7 +523,8 @@ class RAGEngine:
         if all_chunks:
             texts = [c.text for c in all_chunks]
             try:
-                embeds = self._embed_fn.embed(texts)
+                # Use the async embedding function
+                embeds = await self._embed_fn.embed_async(texts)
                 for chunk_obj, emb in zip(all_chunks, embeds):
                     chunk_obj.embedding = emb
             except Exception as exc:
@@ -417,6 +560,13 @@ class RAGEngine:
             self._collection.add(ids=ids, documents=texts, metadatas=metas)
             self._total_chunks += len(ids)
             logger.info("Loaded %d chunks into ChromaDB", len(ids))
+            
+            # Sync to fallback too
+            in_mem_chunks = [
+                _InMemoryChunk(id=cid, text=txt, source=m.get("source", "unknown"), metadata=m, embedding=[])
+                for cid, txt, m in zip(ids, texts, metas)
+            ]
+            self._fallback.add(in_mem_chunks)
 
     # ------------------------------------------------------------------
     # Document ingestion
@@ -482,17 +632,17 @@ class RAGEngine:
             for chunk_obj, emb in zip(in_mem_chunks, embeds):
                 chunk_obj.embedding = emb
 
-        # Store in the appropriate backend
-        if self._using_fallback:
-            self._fallback.add(in_mem_chunks)
-        else:
+        # Always store in the in-memory fallback backend to support hybrid/keyword search fallbacks
+        self._fallback.add(in_mem_chunks)
+
+        # Also store in ChromaDB if not strictly using fallback
+        if not self._using_fallback:
             try:
                 # ChromaDB add will call the embedding function internally
                 self._collection.add(ids=ids, documents=texts, metadatas=metas)
             except Exception as exc:
                 logger.error("ChromaDB ingest failed (%s). Falling back to in-memory.", exc)
                 self._using_fallback = True
-                self._fallback.add(in_mem_chunks)
 
         self._total_chunks += total_chunks
 
@@ -526,7 +676,8 @@ class RAGEngine:
         max_res = max_results or self.cfg.max_results
         start = time.perf_counter()
 
-        if self._using_fallback:
+        if self._using_fallback or self._embed_fn._available is False:
+            logger.info("Using in-memory keyword fallback search (ChromaDB deactivated or Ollama offline).")
             results = self._fallback.search(
                 query, max_res, self.cfg.similarity_threshold
             )
@@ -537,6 +688,13 @@ class RAGEngine:
                     n_results=max_res,
                 )
                 results = self._format_chroma_results(chroma_results)
+                
+                # If ChromaDB vector search returned 0 results, fall back to keyword search over populated memory backend
+                if not results:
+                    logger.info("ChromaDB vector search returned 0 results. Running keyword fallback search...")
+                    results = self._fallback.search(
+                        query, max_res, self.cfg.similarity_threshold
+                    )
             except Exception as exc:
                 logger.warning("ChromaDB query failed (%s). Using keyword fallback.", exc)
                 results = self._fallback.search(
@@ -558,16 +716,21 @@ class RAGEngine:
             "search_time_ms": elapsed_ms,
         }
 
-    def search_with_synthesis(self, query: str, max_results: int | None = None) -> Dict[str, Any]:
+    def search_with_synthesis(
+        self,
+        query: str,
+        max_results: int | None = None,
+        history: List[Dict[str, str]] | None = None,
+    ) -> Dict[str, Any]:
         """
-        Search + LLM synthesis.
+        Search + LLM synthesis with chat history support.
 
         Returns the same dict as :meth:`search` but with an extra
         ``ai_synthesis`` key containing the LLM-generated answer.
         """
         search_result = self.search(query, max_results)
 
-        synthesis = self._synthesize(query, search_result["results"])
+        synthesis = self._synthesize(query, search_result["results"], history)
         search_result["ai_synthesis"] = synthesis
         return search_result
 
@@ -598,13 +761,49 @@ class RAGEngine:
             "ollama_available": self._embed_fn._available is True,
         }
 
+    def get_all_chunks(self) -> List[Dict[str, Any]]:
+        """Return all chunks currently stored in the index."""
+        if not self._initialized:
+            self.initialize()
+
+        if self._using_fallback:
+            return [
+                {
+                    "chunk": c.text,
+                    "source": c.source,
+                    "metadata": c.metadata,
+                }
+                for c in self._fallback._chunks
+            ]
+
+        # Fetch from ChromaDB
+        try:
+            res = self._collection.get()
+            results = []
+            if res and "documents" in res:
+                documents = res.get("documents") or []
+                metadatas = res.get("metadatas") or []
+                for doc, meta in zip(documents, metadatas):
+                    source = meta.get("source", "Unknown") if meta else "Unknown"
+                    results.append({
+                        "chunk": doc,
+                        "source": source,
+                        "metadata": meta or {},
+                    })
+            return results
+        except Exception as e:
+            logger.error("Failed to get all chunks from ChromaDB: %s", e)
+            return []
+
     def delete_collection(self) -> Dict[str, Any]:
         """Clear all data from the collection and reset state."""
         deleted_chunks = 0
 
+        # Always reset the in-memory fallback store
+        self._fallback = InMemorySearchBackend()
+
         if self._using_fallback:
             deleted_chunks = self._fallback.count
-            self._fallback = InMemorySearchBackend()
         else:
             try:
                 deleted_chunks = self._collection.count()
@@ -635,32 +834,44 @@ class RAGEngine:
         """Convert ChromaDB query output to our standard result list."""
         formatted: List[Dict[str, Any]] = []
 
-        documents = chroma_results.get("documents", [[]])[0]
-        distances = chroma_results.get("distances", [[]])[0]
-        metadatas = chroma_results.get("metadatas", [[]])[0]
+        documents = chroma_results.get("documents", [[]])[0] or []
+        distances = chroma_results.get("distances", [[]])[0] or []
+        metadatas = chroma_results.get("metadatas", [[]])[0] or []
 
-        for doc, dist, meta in zip(documents, distances, metadatas):
+        logger.info("Formatting ChromaDB query results: found %d raw documents.", len(documents))
+
+        for idx, (doc, dist, meta) in enumerate(zip(documents, distances, metadatas)):
             # ChromaDB cosine distance → similarity: 1 - distance
             score = round(1.0 - dist, 4)
+            source_name = meta.get("source", "unknown") if meta else "unknown"
+            logger.info("Raw ChromaDB Match #%d: source='%s', distance=%f -> similarity_score=%f (threshold=%f)", 
+                        idx + 1, source_name, dist, score, self.cfg.similarity_threshold)
+            
             if score < self.cfg.similarity_threshold:
                 continue
             formatted.append(
                 {
                     "chunk": doc,
                     "score": score,
-                    "source": meta.get("source", "unknown") if meta else "unknown",
+                    "source": source_name,
                     "metadata": meta or {},
                 }
             )
 
         return formatted
 
-    def _synthesize(self, query: str, results: List[Dict[str, Any]]) -> str:
+    def _synthesize(
+        self,
+        query: str,
+        results: List[Dict[str, Any]],
+        history: List[Dict[str, str]] | None = None,
+    ) -> str:
         """
         Ask the LLM (via Ollama) to synthesize an answer from the retrieved
-        context.  Returns an empty string when the LLM is unavailable.
+        context, supporting chat history. Returns empty on failure.
         """
         if not results:
+            logger.warning("Synthesis skipped: retrieved results list is empty. Query: '%s'", query)
             return ""
 
         context_parts = "\n\n".join(
@@ -668,25 +879,45 @@ class RAGEngine:
             for i, r in enumerate(results)
         )
 
-        prompt = (
-            "You are an expert AI assistant. Using ONLY the following retrieved context, "
-            "provide a comprehensive and accurate answer to the user's question. "
-            "Cite the source when possible.\n\n"
-            f"--- CONTEXT ---\n{context_parts}\n\n"
-            f"--- QUESTION ---\n{query}\n\n"
-            "--- ANSWER ---"
+        system_instruction = (
+            "You are the RAG Knowledge Agent, an elite AI Agent operating on top of the retrieved knowledge base.\n"
+            "Your task is to analyze the retrieved context and perform the user's requested analytical operations.\n"
+            "You have multi-functional capabilities/tools to choose from depending on the request:\n\n"
+            "1. EXPLAIN IN DETAIL: Provide deep, comprehensive technical explanations, breakdowns of components, or operational definitions.\n"
+            "2. CREATE GRAPH/DIAGRAM: Formulate architectural maps, data flows, or structural diagrams. Always output these using codeblocks containing valid Mermaid syntax (e.g. ```mermaid\\nflowchart TD\\n...\\n```) or clean ASCII block art so the UI can render them.\n"
+            "3. DO COMPARISON: Design structured Markdown comparison tables comparing features, systems, configurations, or parameters.\n"
+            "4. CREATE SCHEDULE/TIMELINE: Build project execution Gantt-like tables, timelines, or milestone tracks from the dates/steps mentioned.\n\n"
+            "GUARDRAILS: Your response must be strictly grounded in and confined to the topics, facts, and documents retrieved from the database. Do not hallucinate external project names or unrelated technologies. Use your vast engineering knowledge to enrich, structure, explain, and organize the retrieved facts in a professional executive format.\n\n"
+            f"--- RETRIEVED CONTEXT FROM DATABASE ---\n{context_parts}"
         )
+
+        messages = [{"role": "system", "content": system_instruction}]
+
+        if history:
+            # Add existing conversation history
+            for msg in history:
+                messages.append({"role": msg.get("role", "user"), "content": msg.get("content", "")})
+            
+            # Check if we need to append the latest query
+            last_msg = history[-1] if history else None
+            if not last_msg or last_msg.get("content") != query:
+                messages.append({"role": "user", "content": query})
+        else:
+            messages.append({"role": "user", "content": query})
 
         try:
             import ollama
-
+            model_name = self.synthesis_model or "qwen2.5:7b"
+            logger.info("Attempting local LLM synthesis via Ollama using model '%s'...", model_name)
             client = ollama.Client(host=config.ollama.base_url)
             response = client.chat(
-                model="qwen2.5:7b",
-                messages=[{"role": "user", "content": prompt}],
-                options={"temperature": 0.3, "num_predict": 512},
+                model=model_name,
+                messages=messages,
+                options={"temperature": 0.2, "num_predict": 1024},
             )
-            return response.get("message", {}).get("content", "").strip()
+            synthesis_result = response.get("message", {}).get("content", "").strip()
+            logger.info("Local LLM synthesis completed successfully. Characters generated: %d", len(synthesis_result))
+            return synthesis_result
         except Exception as exc:
-            logger.warning("LLM synthesis unavailable (%s). Returning raw results only.", exc)
+            logger.error("Local LLM synthesis failed via Ollama using model '%s': %s", self.synthesis_model, exc)
             return ""
