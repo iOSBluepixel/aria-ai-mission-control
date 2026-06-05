@@ -32,7 +32,7 @@ _running_processes: Dict[str, List[asyncio.subprocess.Process]] = {}
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _find_free_port(start: int = 9100) -> int:
+def _find_free_port(start: int = 9090) -> int:
     """Return the first free TCP port >= start."""
     for port in range(start, start + 200):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -302,8 +302,8 @@ async def deploy_generated_project(
             for _ in range(12):
                 await asyncio.sleep(5)
                 # Test the expected ports from the prompt constraint
-                if backend_url is None and await _wait_for_port(9100, 1.0):
-                    backend_url = "http://localhost:9100"
+                if backend_url is None and await _wait_for_port(9090, 1.0):
+                    backend_url = "http://localhost:9090"
                     await emit(label, f"✓ Backend is LIVE at: {backend_url}", "emerald", "result")
                 if frontend_url is None and await _wait_for_port(3100, 1.0):
                     frontend_url = "http://localhost:3100"
@@ -313,8 +313,8 @@ async def deploy_generated_project(
                     break
             
             if not backend_url and project_info["has_fastapi"]:
-                run_errors.append("[Backend] Failed to respond on port 9100 within timeout.")
-                await emit(label, "⚠ Backend did not respond on expected port 9100.", "amber", "system")
+                run_errors.append("[Backend] Failed to respond on port 9090 within timeout.")
+                await emit(label, "⚠ Backend did not respond on expected port 9090.", "amber", "system")
             if not frontend_url and project_info["has_nextjs"]:
                 run_errors.append("[Frontend] Failed to respond on port 3100 within timeout.")
                 await emit(label, "⚠ Frontend did not respond on expected port 3100.", "amber", "system")

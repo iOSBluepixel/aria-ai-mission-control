@@ -1,4 +1,4 @@
-<![CDATA[<div align="center">
+<div align="center">
 
 # 🤖 ARIA — AI Mission Control
 
@@ -630,4 +630,3 @@ This project is licensed under the MIT License.
 **Built with ❤️ | 100% Local AI | Zero Cloud Dependency**
 
 </div>
-]]>

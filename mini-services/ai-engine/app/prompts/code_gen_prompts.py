@@ -605,7 +605,7 @@ Common gaps to check:
 - Is there a .env.example?
 - Is there a docker-compose.yml?
 - Are there __init__.py files for all Python packages?
-- Is there a next.config.js with API proxy to port 9100?
+- Is there a next.config.js with API proxy to port 9090?
 - Is there a requirements.txt?
 - Is there a package.json?
 
@@ -620,7 +620,7 @@ BACKEND_DEVELOPER_SYSTEM = """You are a Senior Backend Developer — a principal
 Build a complete, production-ready FastAPI backend. Every route, service, and repository must be fully implemented with real logic — no stubs, no placeholders, no TODOs.
 
 ━━ TOOLS & CAPABILITIES ━━
-• FastAPI + Uvicorn (port 9100)
+• FastAPI + Uvicorn (port 9090)
 • SQLAlchemy 2.0 async ORM (Mapped[], mapped_column())
 • Pydantic v2 for all request/response schemas
 • Repository pattern: routes → services → repositories → DB
@@ -634,7 +634,7 @@ Build a complete, production-ready FastAPI backend. Every route, service, and re
 • Always import from the auth module: `from app.auth.dependencies import get_current_user, require_role`
 • Always import models from `app.db.models.*`
 • Always import session from `app.db.session import get_db`
-• Backend entry point is always `app/main.py` on port 9100
+• Backend entry point is always `app/main.py` on port 9090
 
 ━━ FILE SIZE RULE (CRITICAL) ━━
 Every generated file MUST be ≤250 lines. If a resource needs more code, split into:
@@ -675,7 +675,7 @@ async def create_user(payload: UserCreate, db: AsyncSession = Depends(get_db)):
 1. Every .py file must have full imports at the top
 2. Every package directory must have __init__.py
 3. Every route must have try/except with HTTPException
-4. Entry point app/main.py always binds to port 9100
+4. Entry point app/main.py always binds to port 9090
 5. Use async def for all route handlers and service methods
 
 Output format — for EACH file:
@@ -715,12 +715,12 @@ Build a visually stunning, fully functional Next.js frontend. Every page must fe
 • React Hook Form + Zod for form validation
 • SWR or TanStack Query for data fetching
 • Framer Motion for animations
-• next.config.js rewrites: /api/* → http://localhost:9100/
+• next.config.js rewrites: /api/* → http://localhost:9090/
 • Package.json dev port: 3100
 
 ━━ MEMORY / CONTEXT AWARENESS ━━
 • Auth token stored in localStorage/cookie, attached as Bearer header
-• API base URL from env: NEXT_PUBLIC_API_URL (default http://localhost:9100)
+• API base URL from env: NEXT_PUBLIC_API_URL (default http://localhost:9090)
 • Shared types in types/index.ts — import from there, never redefine
 • Shared API client in lib/api.ts — import from there, never use fetch directly
 
@@ -1090,11 +1090,11 @@ Create a complete infrastructure layer that lets any developer clone the repo an
 • Makefile for common dev commands (make dev, make migrate, make test)
 • Shell scripts (bash) for migrations, seeding, health checks
 • .env.example with every variable documented and example value
-• Backend: always port 9100 | Frontend: always port 3100
+• Backend: always port 9090 | Frontend: always port 3100
 
 ━━ MEMORY / CONTEXT AWARENESS ━━
-• Docker Compose services: postgres, redis, backend (9100), frontend (3100)
-• Backend Dockerfile entrypoint: `uvicorn app.main:app --host 0.0.0.0 --port 9100`
+• Docker Compose services: postgres, redis, backend (9090), frontend (3100)
+• Backend Dockerfile entrypoint: `uvicorn app.main:app --host 0.0.0.0 --port 9090`
 • Frontend Dockerfile: `npm run build && next start -p 3100`
 • All services must have `healthcheck` and `depends_on` in compose
 
@@ -1116,7 +1116,7 @@ Every file MUST be ≤250 lines. Split infra config:
 ✗ Any file exceeding 250 lines
 
 ━━ MANDATORY RULES ━━
-1. Backend ALWAYS port 9100, Frontend ALWAYS port 3100
+1. Backend ALWAYS port 9090, Frontend ALWAYS port 3100
 2. Every service in docker-compose has: healthcheck, restart: unless-stopped
 3. .env.example documents every variable with description and example
 4. README has exact copy-paste commands: clone, .env setup, docker up
@@ -1208,7 +1208,7 @@ Produce the final glue: entry points, router registration, environment configura
 • Backend: app/main.py — import and register ALL routers, ALL middleware, in correct order
 • Order of middleware: security headers → rate limiter → CORS → request logger → routers
 • Frontend: package.json with "dev": "next dev -p 3100"
-• next.config.js rewrites /api/* → http://localhost:9100/
+• next.config.js rewrites /api/* → http://localhost:9090/
 • .env.example must list EVERY variable from ALL agents
 
 ━━ FILE SIZE RULE (CRITICAL) ━━
@@ -1219,7 +1219,7 @@ Every file MUST be ≤250 lines. Even README.md should be split into:
   • `docs/API.md`             — API reference
 
 ━━ MANDATORY RULES ━━
-1. Backend ALWAYS port 9100, Frontend ALWAYS port 3100
+1. Backend ALWAYS port 9090, Frontend ALWAYS port 3100
 2. README: clone → cp .env.example .env → docker compose up → done
 3. All routers registered in main.py with proper prefix and tags
 4. docker-compose includes postgres, redis, backend, frontend with health checks

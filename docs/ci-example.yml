@@ -1,0 +1,64 @@
+name: CI — Lint & Type Check
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+jobs:
+  frontend-check:
+    name: Frontend (Next.js) Lint & Types
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Copy env file
+        run: cp .env.example .env
+
+      - name: Generate Prisma client
+        run: npm run db:generate
+
+      - name: Run ESLint
+        run: npm run lint
+
+      - name: TypeScript type check
+        run: npx tsc --noEmit
+
+  backend-check:
+    name: Backend (Python FastAPI) Syntax Check
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install backend dependencies
+        working-directory: mini-services/ai-engine
+        run: |
+          python -m pip install --upgrade pip
+          pip install fastapi uvicorn pydantic psutil httpx
+
+      - name: Check Python syntax
+        working-directory: mini-services/ai-engine
+        run: |
+          python -m py_compile app/__init__.py
+          python -m py_compile app/config.py
+          python -m py_compile app/demo_utils.py
+          echo "✅ Python syntax OK"

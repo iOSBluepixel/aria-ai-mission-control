@@ -105,10 +105,20 @@ export async function connectWebSocket(options?: {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
     const host = window.location.host
     const hostname = window.location.hostname
-    const wsUrls = [
+    const isLocal = !hostname || hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]' || hostname.startsWith('192.168.') || hostname.startsWith('10.') || hostname.startsWith('172.')
+    const wsUrls = isLocal ? [
+      // Direct backend path using resolved host
+      `${protocol}//${hostname || 'localhost'}:${BACKEND_PORT}/ws`,
+      // Direct backend path using 127.0.0.1 (forces IPv4 to match uvicorn bind)
+      `${protocol}//127.0.0.1:${BACKEND_PORT}/ws`,
       // Caddy gateway path, used when the app is opened through port 81.
       `${protocol}//${host}/ws?XTransformPort=${BACKEND_PORT}`,
-      // Direct backend path, used when the app is opened through Next dev/prod.
+    ] : [
+      // Caddy gateway path, used when the app is opened through port 81.
+      `${protocol}//${host}/ws?XTransformPort=${BACKEND_PORT}`,
+      // Direct backend path using 127.0.0.1 (forces IPv4 to match uvicorn bind)
+      `${protocol}//127.0.0.1:${BACKEND_PORT}/ws`,
+      // Direct backend path using resolved host
       `${protocol}//${hostname || 'localhost'}:${BACKEND_PORT}/ws`,
     ]
 
@@ -140,7 +150,13 @@ export async function connectWebSocket(options?: {
       },
       disconnect: () => {
         closedByClient = true
-        socket?.close()
+        if (socket) {
+          socket.onopen = null
+          socket.onclose = null
+          socket.onerror = null
+          socket.onmessage = null
+          socket.close()
+        }
       },
       get readyState() {
         return socket?.readyState ?? WebSocket.CLOSED
@@ -148,10 +164,19 @@ export async function connectWebSocket(options?: {
     }
 
     const connectTo = (urlIndex: number) => {
+      if (socket) {
+        socket.onopen = null
+        socket.onclose = null
+        socket.onerror = null
+        socket.onmessage = null
+        socket.close()
+      }
       activeUrlIndex = urlIndex
-      socket = new WebSocket(wsUrls[urlIndex])
+      const currentSocket = new WebSocket(wsUrls[urlIndex])
+      socket = currentSocket
 
-      socket.onopen = () => {
+      currentSocket.onopen = () => {
+        if (socket !== currentSocket) return
         connected = true
         options?.onConnect?.()
         listeners.connect?.forEach(cb => cb())
@@ -160,15 +185,16 @@ export async function connectWebSocket(options?: {
         }
       }
 
-      socket.onclose = () => {
+      currentSocket.onclose = () => {
+        if (socket !== currentSocket) return
         if (closedByClient) {
           options?.onDisconnect?.()
           listeners.disconnect?.forEach(cb => cb())
           return
         }
 
-        if (!connected && activeUrlIndex < wsUrls.length - 1) {
-          connectTo(activeUrlIndex + 1)
+        if (!connected && urlIndex < wsUrls.length - 1) {
+          connectTo(urlIndex + 1)
           return
         }
 
@@ -176,13 +202,15 @@ export async function connectWebSocket(options?: {
         listeners.disconnect?.forEach(cb => cb())
       }
 
-      socket.onerror = () => {
+      currentSocket.onerror = () => {
+        if (socket !== currentSocket) return
         if (!connected) {
-          socket?.close()
+          currentSocket.close()
         }
       }
 
-      socket.onmessage = (event) => {
+      currentSocket.onmessage = (event) => {
+        if (socket !== currentSocket) return
         try {
           const message = JSON.parse(event.data)
           const type = message.type
@@ -206,7 +234,13 @@ export async function connectWebSocket(options?: {
     return {
       disconnect: () => {
         closedByClient = true
-        socket?.close()
+        if (socket) {
+          socket.onopen = null
+          socket.onclose = null
+          socket.onerror = null
+          socket.onmessage = null
+          socket.close()
+        }
       },
       socket: socketProxy,
     }

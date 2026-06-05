@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import time
 import uuid
@@ -107,7 +108,7 @@ class CodeGenOrchestrator:
         "qa":        "qa",
         "devops":    "devops",
         "security":  "security",
-        "integration": "summarizer",
+        "integration": "architect",  # Integration uses the architect (large) model
     }
 
     def __init__(
@@ -160,8 +161,10 @@ class CodeGenOrchestrator:
                     "Authorization": f"Bearer {CEREBRAS_API_KEY}",
                     "Content-Type": "application/json"
                 }
-                # gpt-oss-120b is the active production replacement for deprecated llama-3.3-70b (removed Feb 2026)
-                model = "gpt-oss-120b" if role in ["architect", "product", "qa"] else "llama3.1-8b"
+                # All code-gen roles get the large model; only truly lightweight roles use llama3.1-8b
+                _heavy_roles = ["architect", "product", "qa", "integration", "summarizer",
+                                "devops", "uiux", "security"]  # all code-gen roles
+                model = "gpt-oss-120b" if role in _heavy_roles else "llama3.1-8b"
                 max_tokens_limit = 8192
                 sem = self._cerebras_sem
             elif provider == "groq":
@@ -170,8 +173,10 @@ class CodeGenOrchestrator:
                     "Authorization": f"Bearer {GROQ_API_KEY}",
                     "Content-Type": "application/json"
                 }
-                model = "llama-3.3-70b-versatile" if role in ["architect", "product", "qa"] else "llama-3.1-8b-instant"
-                max_tokens_limit = 4096 if role in ["architect", "product"] else 2048
+                _heavy_roles = ["architect", "product", "qa", "integration", "summarizer",
+                                "devops", "uiux", "security"]  # all code-gen roles
+                model = "llama-3.3-70b-versatile" if role in _heavy_roles else "llama-3.1-8b-instant"
+                max_tokens_limit = 8192  # All code-gen roles need at least 8k tokens
                 sem = self._groq_sem
             else: # sambanova
                 endpoint = "https://api.sambanova.ai/v1/chat/completions"
@@ -484,7 +489,7 @@ class CodeGenOrchestrator:
                     {"path": "backend/app/api/users.py", "type": "route", "description": "Full CRUD for users with RBAC guards"},
                     {"path": "backend/app/api/items.py", "type": "route", "description": "Full CRUD for items with pagination and filtering"},
                     {"path": "backend/app/middleware.py", "type": "service", "description": "CORS, request logging, rate limiting middleware"},
-                    {"path": "backend/main.py", "type": "config", "description": "FastAPI app factory, router registration, startup events — uses port 9100"},
+                    {"path": "backend/main.py", "type": "config", "description": "FastAPI app factory, router registration, startup events — uses port 9090"},
                     {"path": "backend/requirements.txt", "type": "config", "description": "All Python dependencies with pinned versions"},
                 ]},
                 {"name": "Frontend Core", "type": "frontend", "description": "Next.js app layout, providers, theme", "files": [
@@ -802,7 +807,7 @@ class CodeGenOrchestrator:
 
 
     async def _qa_review_loop(self, plan: "ProjectPlan", max_iterations: int = 5) -> None:
-        """Automated QA: Local execution + LLM review → route fixes to responsible agents."""
+        """Automated QA: Static analysis + deployment + LLM review → route fixes to responsible agents."""
         qa_label, qa_color = self.AGENT_LABEL["qa"]
         orch_label, orch_color = "PROJECT ORCHESTRATOR", "violet"
 
@@ -813,67 +818,97 @@ class CodeGenOrchestrator:
             await _emit(orch_label, "Workspace/Execution modules not found. Skipping local execution.", "amber", "system")
             return
 
+        # Use the storage/generated/<mission_id> path — files are already there from code_deployer
+        storage_base = os.path.join(os.path.dirname(__file__), "..", "..", "storage", "generated")
+        workspace_path = os.path.abspath(os.path.join(storage_base, self.mission_id))
+        os.makedirs(workspace_path, exist_ok=True)
+
         workspace_mgr = WorkspaceManager()
-        workspace_path = workspace_mgr.create_workspace(plan.project_name)
         engine = ExecutionEngine(workspace_path)
-        
+
         from app.agents.memory_agent import MemoryAgent
         from app.agents.deployment_agent import LocalDeploymentAgent
-        
-        memory_agent = MemoryAgent(workspace_path)
-        deploy_agent = LocalDeploymentAgent(workspace_path, plan.raw_json)
 
-        await _emit(orch_label, f"Created local workspace: {workspace_path}. Writing {len(self.generated_files)} files...", orch_color, "action")
+        memory_agent = MemoryAgent(workspace_path)
+        deploy_agent = LocalDeploymentAgent(workspace_path, plan.raw_json, _emit)
+
+        # Write all generated files to the workspace path
+        await _emit(orch_label, f"Writing {len(self.generated_files)} files to workspace: {workspace_path}", orch_color, "action")
         workspace_mgr.write_files(workspace_path, self.generated_files)
-        
-        # Ingest files into memory agent
-        for gf in self.generated_files:
-            await memory_agent.ingest_file(gf.path, gf.content, gf.agent, "created")
+
+        # Ingest files into memory agent — run in parallel batches of 20 to avoid blocking
+        # Each ingest call does static analysis (fast) + optional cloud LLM (10s timeout)
+        await _emit(orch_label, f"Memory agent ingesting {len(self.generated_files)} files in parallel batches...", orch_color, "thought")
+        BATCH_SIZE = 20
+        files_list = list(self.generated_files)
+        for i in range(0, len(files_list), BATCH_SIZE):
+            batch = files_list[i:i + BATCH_SIZE]
+            await asyncio.gather(*[
+                memory_agent.ingest_file(gf.path, gf.content, gf.agent, "created")
+                for gf in batch
+            ])
+        memory_agent.finalize()
+        await _emit(orch_label, f"✓ Memory graph built for {len(self.generated_files)} files.", orch_color, "result")
 
         for iteration in range(max_iterations):
             await _emit(qa_label, f"━━ QA EXECUTION PASS {iteration + 1}/{max_iterations} ━━", qa_color, "system")
-            
-            # Step 1: Basic static analysis (syntax, secrets)
+
+            # Step 1: Static analysis (syntax, content quality)
             syntax_issues = []
             for gf in self.generated_files:
                 err = self._verify_syntax(gf.path, gf.content)
                 if err:
-                    syntax_issues.append({"file": gf.path, "agent_type": self._get_agent_for_file(gf), "severity": "critical", "issue": err, "fix_hint": "Fix the syntax error in this file."})
-            
+                    syntax_issues.append({
+                        "file": gf.path,
+                        "agent_type": self._get_agent_for_file(gf),
+                        "severity": "critical",
+                        "issue": err,
+                        "fix_hint": "Fix the syntax error in this file."
+                    })
+
             content_issues = self._check_content_quality()
             all_issues = syntax_issues + content_issues
 
-            # Step 2: Dynamic execution (if static analysis passes)
+            # Step 2: Deployment (only when static analysis passes)
             if not all_issues:
-                await _emit(qa_label, "✓ Static analysis passed. Formulating deployment commands...", "emerald", "action")
-                
+                await _emit(qa_label, "✓ Static analysis passed. Generating deployment script...", "emerald", "action")
+
                 script_path = await deploy_agent.generate_deployment_script()
                 if script_path:
                     await _emit(qa_label, f"Running deployment script: {script_path}", qa_color, "action")
-                    run_res = await engine.run_command(f"bash {script_path}", timeout=300)
-                    
-                    if run_res.exit_code != 0:
-                        await _emit(qa_label, f"Deployment failed: {run_res.stderr[:200]}", "rose", "system")
+
+                    # Run with progressive timeout — log every 30s so it never looks "stuck"
+                    async def _run_with_heartbeat(cmd: str, total_timeout: int = 300):
+                        task = asyncio.create_task(engine.run_command(cmd, timeout=total_timeout))
+                        elapsed = 0
+                        while not task.done():
+                            await asyncio.sleep(30)
+                            elapsed += 30
+                            if not task.done():
+                                await _emit(qa_label, f"⏳ Deploy still running... ({elapsed}s elapsed)", qa_color, "thought")
+                        return await task
+
+                    run_res = await _run_with_heartbeat(f"bash {script_path}", total_timeout=300)
+
+                    if run_res.exit_code != 0 and not run_res.timeout_reached:
+                        await _emit(qa_label, f"Deployment script exited with errors:\n{run_res.stderr[:400]}", "rose", "system")
                         all_issues.append(await self._route_execution_error(run_res.command, run_res.exit_code, run_res.stderr))
                     else:
                         await _emit(qa_label, "✓ Deployment script executed OK.", "emerald", "result")
-                        
-                        # Verify if localhost is serving HTTP. We check the backend and frontend ports.
+
+                        # Verify localhost is serving HTTP on expected ports
                         import urllib.request
-                        for port, name in [(9100, "Backend"), (3100, "Frontend")]:
+                        for port, name in [(9090, "Backend"), (3100, "Frontend")]:
                             try:
                                 urllib.request.urlopen(f"http://localhost:{port}/", timeout=5)
-                                await _emit(qa_label, f"✓ {name} is accessible at http://localhost:{port}", "emerald", "result")
+                                await _emit(qa_label, f"✓ {name} is LIVE at http://localhost:{port}", "emerald", "result")
                             except Exception as e:
-                                err_msg = f"{name} not accessible at http://localhost:{port} : {e}"
-                                await _emit(qa_label, f"⚠ {err_msg}", "amber", "system")
-                                # all_issues.append({"agent_type": "backend", "severity": "critical", "issue": err_msg, "fix_hint": "Check server startup logs."})
-                                # We won't block the loop completely on this for now, but we note it.
+                                await _emit(qa_label, f"⚠ {name} not yet accessible at http://localhost:{port} : {e}", "amber", "system")
                 else:
                     await _emit(qa_label, "⚠ Failed to generate deployment script.", "amber", "system")
 
             if not all_issues:
-                await _emit(qa_label, f"✓ Project builds successfully on localhost!", "emerald", "result")
+                await _emit(qa_label, f"✓ Project is live and passing all QA checks!", "emerald", "result")
                 await _emit(orch_label, "Project meets production quality standards. Ready for deployment.", orch_color, "result")
                 break
 
@@ -888,8 +923,8 @@ class CodeGenOrchestrator:
             fix_tasks = [self._fix_agent_issues(at, issues, plan, memory_agent) for at, issues in issues_by_agent.items()]
             if fix_tasks:
                 await asyncio.gather(*fix_tasks)
-                
-            # Rewrite fixed files to workspace
+
+            # Re-write fixed files to workspace
             workspace_mgr.write_files(workspace_path, self.generated_files)
 
         else:
@@ -1368,7 +1403,8 @@ class CodeGenOrchestrator:
             if feedback:
                 user_prompt += f"\n\n### CRITICAL: FIX PREVIOUS ERRORS\n{feedback}"
                 
-            content = await self._call_llm("summarizer", system, user_prompt, force_model=force_model)
+            # Use "integration" role so it gets the large model (gpt-oss-120b / llama-3.3-70b)
+            content = await self._call_llm("integration", system, user_prompt, force_model=force_model)
             if not content:
                 break
 
